@@ -40,8 +40,10 @@ export const MockExamsView: React.FC<MockExamsViewProps> = ({ onOpenUpgrade }) =
     mockAttempts,
     isPremiumActive,
     saveMockAttempt,
-    recordAnswer,
+    recordAnswersBatch,
   } = useOabData();
+
+  const questionMap = useMemo(() => new Map(questions.map((q) => [q.id, q])), [questions]);
 
   const [subTab, setSubTab] = useState<'prontos' | 'personalizado' | 'historico'>('prontos');
 
@@ -68,12 +70,14 @@ export const MockExamsView: React.FC<MockExamsViewProps> = ({ onOpenUpgrade }) =
   const [pickedAnswers, setPickedAnswers] = useState<Record<string, 'A' | 'B' | 'C' | 'D'>>({});
   const [flaggedIds, setFlaggedIds] = useState<Record<string, boolean>>({});
   const [secondsLeft, setSecondsLeft] = useState(0);
+  const [finishingMock, setFinishingMock] = useState(false);
   const [finishedReport, setFinishedReport] = useState<{
     title: string;
     items: Question[];
     picked: Record<string, 'A' | 'B' | 'C' | 'D'>;
     correct: number;
     wrong: number;
+    unanswered: number;
     percent: number;
     elapsedSeconds: number;
     byDiscipline: Record<string, { total: number; correct: number }>;
@@ -98,8 +102,9 @@ export const MockExamsView: React.FC<MockExamsViewProps> = ({ onOpenUpgrade }) =
       onOpenUpgrade();
       return;
     }
-    const qMap = new Map(questions.map((q) => [q.id, q]));
-    const resolved = mock.questionIds.map((id) => qMap.get(id)).filter((q): q is Question => Boolean(q));
+    const resolved = mock.questionIds
+      .map((id) => questionMap.get(id))
+      .filter((q): q is Question => Boolean(q));
     if (resolved.length === 0) return;
 
     setFinishedReport(null);
@@ -144,52 +149,64 @@ export const MockExamsView: React.FC<MockExamsViewProps> = ({ onOpenUpgrade }) =
   };
 
   const handleFinishMock = async () => {
-    if (!activeMock) return;
-    const byDiscipline: Record<string, { total: number; correct: number }> = {};
-    let correct = 0;
+    if (!activeMock || finishingMock) return;
+    setFinishingMock(true);
+    try {
+      const byDiscipline: Record<string, { total: number; correct: number }> = {};
+      const answeredEntries: Array<{ question: Question; selectedOption: 'A' | 'B' | 'C' | 'D' }> = [];
+      let correct = 0;
+      let unanswered = 0;
 
-    for (const q of activeMock.items) {
-      const picked = pickedAnswers[q.id];
-      const isRight = picked === q.correctOption;
-      if (isRight) correct += 1;
-      if (!byDiscipline[q.discipline]) byDiscipline[q.discipline] = { total: 0, correct: 0 };
-      byDiscipline[q.discipline].total += 1;
-      if (isRight) byDiscipline[q.discipline].correct += 1;
-      if (picked) {
-        // Persist each answered item into student history & error book
-        recordAnswer(q, picked).catch(() => {});
+      for (const q of activeMock.items) {
+        const picked = pickedAnswers[q.id];
+        const isRight = picked === q.correctOption;
+        if (isRight) correct += 1;
+        if (!picked) unanswered += 1;
+        if (!byDiscipline[q.discipline]) byDiscipline[q.discipline] = { total: 0, correct: 0 };
+        byDiscipline[q.discipline].total += 1;
+        if (isRight) byDiscipline[q.discipline].correct += 1;
+        if (picked) {
+          answeredEntries.push({ question: q, selectedOption: picked });
+        }
       }
+
+      const total = activeMock.items.length;
+      const wrong = total - correct;
+      const percent = total > 0 ? Math.round((correct / total) * 100) : 0;
+      const elapsedSeconds = Math.max(1, activeMock.totalSeconds - secondsLeft);
+
+      if (answeredEntries.length > 0) {
+        await recordAnswersBatch(answeredEntries);
+      }
+
+      await saveMockAttempt({
+        mockId: activeMock.id,
+        title: activeMock.title,
+        mode: activeMock.mode,
+        status: 'completed',
+        totalQuestions: total,
+        correctCount: correct,
+        wrongCount: wrong,
+        scorePercent: percent,
+        durationSeconds: elapsedSeconds,
+        disciplineStats: byDiscipline,
+      });
+
+      setFinishedReport({
+        title: activeMock.title,
+        items: activeMock.items,
+        picked: pickedAnswers,
+        correct,
+        wrong,
+        unanswered,
+        percent,
+        elapsedSeconds,
+        byDiscipline,
+      });
+      setActiveMock(null);
+    } finally {
+      setFinishingMock(false);
     }
-
-    const total = activeMock.items.length;
-    const wrong = total - correct;
-    const percent = Math.round((correct / total) * 100);
-    const elapsedSeconds = Math.max(1, activeMock.totalSeconds - secondsLeft);
-
-    await saveMockAttempt({
-      mockId: activeMock.id,
-      title: activeMock.title,
-      mode: activeMock.mode,
-      status: 'completed',
-      totalQuestions: total,
-      correctCount: correct,
-      wrongCount: wrong,
-      scorePercent: percent,
-      durationSeconds: elapsedSeconds,
-      disciplineStats: byDiscipline,
-    });
-
-    setFinishedReport({
-      title: activeMock.title,
-      items: activeMock.items,
-      picked: pickedAnswers,
-      correct,
-      wrong,
-      percent,
-      elapsedSeconds,
-      byDiscipline,
-    });
-    setActiveMock(null);
   };
 
   const chartData = useMemo(() => {
@@ -228,10 +245,11 @@ export const MockExamsView: React.FC<MockExamsViewProps> = ({ onOpenUpgrade }) =
             </div>
             <button
               type="button"
-              onClick={handleFinishMock}
-              className="px-4 py-2.5 rounded-lg bg-[#EAB308] text-[#0B1B3A] text-xs font-semibold hover:bg-[#FACC15] transition-colors whitespace-nowrap cursor-pointer"
+              disabled={finishingMock}
+              onClick={() => void handleFinishMock()}
+              className="px-4 py-2.5 rounded-lg bg-[#EAB308] text-[#0B1B3A] text-xs font-semibold hover:bg-[#FACC15] transition-colors whitespace-nowrap cursor-pointer disabled:opacity-60"
             >
-              Finalizar simulado
+              {finishingMock ? 'Contabilizando...' : 'Finalizar simulado'}
             </button>
           </div>
         </div>
@@ -404,6 +422,11 @@ export const MockExamsView: React.FC<MockExamsViewProps> = ({ onOpenUpgrade }) =
             <p className="font-mono text-2xl font-semibold text-red-700 tabular-nums mt-1">
               {finishedReport.wrong}
             </p>
+            {finishedReport.unanswered > 0 && (
+              <p className="text-[11px] text-slate-500 mt-0.5 tabular-nums">
+                {finishedReport.wrong - finishedReport.unanswered} errada(s) · {finishedReport.unanswered} em branco
+              </p>
+            )}
           </div>
           <div className="bg-white border border-slate-200 rounded-xl p-5">
             <p className="text-xs text-slate-500">Projeção na prova (80q)</p>
@@ -513,13 +536,16 @@ export const MockExamsView: React.FC<MockExamsViewProps> = ({ onOpenUpgrade }) =
         <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
           {mockExams.map((mock) => {
             const locked = !mock.isFree && !isPremiumActive;
+            const resolvedCount = mock.questionIds.filter((id) => questionMap.has(id)).length;
+            const displayCount = locked ? mock.questionIds.length : resolvedCount;
+            const unavailable = !locked && resolvedCount === 0;
             return (
               <div
                 key={mock.id}
                 className="bg-white border border-slate-200 rounded-xl p-6 flex flex-col justify-between space-y-5"
               >
                 <div className="space-y-2.5">
-                  <div className="flex items-center gap-2 text-xs text-slate-500">
+                  <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
                     <span className="font-semibold text-[#0B1B3A]">
                       {mock.category === 'official'
                         ? 'Simulado Completo'
@@ -528,7 +554,7 @@ export const MockExamsView: React.FC<MockExamsViewProps> = ({ onOpenUpgrade }) =
                         : 'Inédito Autoral'}
                     </span>
                     <span aria-hidden="true">·</span>
-                    <span className="font-mono tabular-nums">{mock.questionIds.length} questões</span>
+                    <span className="font-mono tabular-nums">{displayCount} questões</span>
                     <span aria-hidden="true">·</span>
                     <span className="font-mono tabular-nums">{mock.durationMinutes} min</span>
                     <span aria-hidden="true">·</span>
@@ -544,8 +570,9 @@ export const MockExamsView: React.FC<MockExamsViewProps> = ({ onOpenUpgrade }) =
 
                 <button
                   type="button"
+                  disabled={unavailable}
                   onClick={() => startPrebuiltMock(mock)}
-                  className={`w-full py-2.5 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer ${
+                  className={`w-full py-2.5 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
                     locked
                       ? 'bg-[#FEFCE8] border border-[#EAB308] text-[#0B1B3A] hover:bg-[#FEF9C3]'
                       : 'bg-[#0B1B3A] text-white hover:bg-[#132952]'
@@ -556,10 +583,12 @@ export const MockExamsView: React.FC<MockExamsViewProps> = ({ onOpenUpgrade }) =
                       <Lock className="w-3.5 h-3.5 text-[#B8860B]" />
                       Desbloquear no Premium (R$ 9,90/mês)
                     </>
+                  ) : unavailable ? (
+                    'Nenhuma questão disponível neste simulado'
                   ) : (
                     <>
                       <Play className="w-3.5 h-3.5" />
-                      Iniciar simulado cronometrado
+                      Iniciar simulado cronometrado ({resolvedCount} q)
                     </>
                   )}
                 </button>

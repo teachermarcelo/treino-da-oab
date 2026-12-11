@@ -28,6 +28,8 @@ export interface LocalPdfParseResult {
   summary: string;
   gabaritoNotes: string;
   detectedAnswersCount: number;
+  detectedBlocksCount: number;
+  skippedQuestionNumbers: number[];
   questions: ParsedLocalQuestion[];
   rawTextPreview: string;
 }
@@ -766,11 +768,11 @@ function extractAlternatives(blockText: string): {
 
   // Find alternative markers A, B, C, D at line start (or after newline / whitespace)
   const markerPatterns = [
-    // Line-start markers: A) / (A) / A. / A - / a)
-    /(?:^|\n)\s*\(?([A-Da-d])\)\s+/g,
-    /(?:^|\n)\s*([A-D])\s*[.\-–—]\s+/g,
+    // Line-start markers: A) / (A) / a) with optional or mandatory space
+    /(?:^|\n)[ \t]*\(?([A-Da-d])\)[ \t]*/g,
+    /(?:^|\n)[ \t]*([A-D])[ \t]*[.\-–—][ \t]+/g,
     // Inline fallback: " A) ... B) ... C) ... D) ..."
-    /(?:^|[\n\s])\(?([A-D])\)\s+/g,
+    /(?:^|[\n\s])\(?([A-D])\)[ \t]+/g,
   ];
 
   for (const pattern of markerPatterns) {
@@ -807,7 +809,7 @@ function extractAlternatives(blockText: string): {
         .replace(/\s+/g, ' ')
         .trim();
 
-      if (statement.length < 20) continue;
+      if (statement.length < 12) continue;
 
       const alternatives = bestSeq.map((cur, idx) => {
         const end = idx < 3 ? bestSeq![idx + 1].index : working.length;
@@ -869,10 +871,21 @@ export function parseOabQuestionsFromText(
     parseGabaritoText(options.gabaritoText).forEach((v, k) => gabaritoMap.set(k, v));
   }
 
-  // Split into question blocks: prefer explicit "QUESTÃO N" headers, fallback to standalone "01." / "1)"
-  const explicitRegex = /(?:^|\n)\s*(?:QUEST[ÃA]O|Q\.?)\s*0?(\d{1,2})\b\s*[:.\-–—)]*\s*/gi;
-  const blocks: Array<{ num: number; content: string }> = [];
+  // Split into question blocks using both strategies and pick whichever yields MORE valid questions
+  const buildBlocksFromMatches = (
+    matches: Array<{ num: number; start: number; contentStart: number }>,
+  ): Array<{ num: number; content: string }> => {
+    const out: Array<{ num: number; content: string }> = [];
+    for (let i = 0; i < matches.length; i++) {
+      const cur = matches[i];
+      const nextStart = i + 1 < matches.length ? matches[i + 1].start : bodyText.length;
+      out.push({ num: cur.num, content: bodyText.slice(cur.contentStart, nextStart).trim() });
+    }
+    return out;
+  };
 
+  // Strategy A: Explicit "QUESTÃO N" / "Q. N" headers
+  const explicitRegex = /(?:^|\n)[ \t]*(?:QUEST[ÃA]O|Q\.?)[ \t]*0?(\d{1,2})\b[ \t]*[:.\-–—)]*[ \t]*/gi;
   const explicitMatches: Array<{ num: number; start: number; contentStart: number }> = [];
   let m: RegExpExecArray | null;
   while ((m = explicitRegex.exec(bodyText)) !== null) {
@@ -881,47 +894,54 @@ export function parseOabQuestionsFromText(
       explicitMatches.push({ num, start: m.index, contentStart: m.index + m[0].length });
     }
   }
+  const explicitBlocks = buildBlocksFromMatches(explicitMatches);
 
-  if (explicitMatches.length >= 2) {
-    for (let i = 0; i < explicitMatches.length; i++) {
-      const cur = explicitMatches[i];
-      const nextStart = i + 1 < explicitMatches.length ? explicitMatches[i + 1].start : bodyText.length;
-      blocks.push({ num: cur.num, content: bodyText.slice(cur.contentStart, nextStart).trim() });
-    }
-  } else {
-    // Fallback 1: Official FGV standalone question number lines ("1\nO advogado...") OR numbered lines ("1. Em determinada...", "01) João...")
-    const numberedRegex = /(?:^|\n)[ \t]*0?(\d{1,2})(?:[ \t]*[.)\-–—][ \t]+|[ \t]*\n[ \t]*)(?=[A-ZÁÀÂÃÉÈÊÍÏÓÔÕÖÚÇ"“])/g;
-    const numMatches: Array<{ num: number; start: number; contentStart: number }> = [];
-    while ((m = numberedRegex.exec(bodyText)) !== null) {
-      const num = Number(m[1]);
-      if (num >= 1 && num <= 100) {
-        const prev = numMatches[numMatches.length - 1];
-        // Keep sequential question numbering (filters out stray page numbers like "14" right after Q2)
-        if (!prev || num === prev.num + 1 || (num > prev.num && num - prev.num <= 4)) {
-          numMatches.push({ num, start: m.index, contentStart: m.index + m[0].length });
-        }
+  // Strategy B: Official FGV standalone question number lines ("1\nO advogado...") OR numbered lines ("1. ...", "01) ...")
+  const numberedRegex =
+    /(?:^|\n)[ \t]*0?(\d{1,2})(?:[ \t]*[.)\-–—][ \t]+|[ \t]*\n[ \t]*)(?=[A-ZÁÀÂÃÉÈÊÍÏÓÔÕÖÚÇ"“])/g;
+  const numMatches: Array<{ num: number; start: number; contentStart: number }> = [];
+  while ((m = numberedRegex.exec(bodyText)) !== null) {
+    const num = Number(m[1]);
+    if (num >= 1 && num <= 100) {
+      const prev = numMatches[numMatches.length - 1];
+      // Keep sequential question numbering (filters out stray page numbers like "14" right after Q2)
+      if (!prev || num === prev.num + 1 || (num > prev.num && num - prev.num <= 5)) {
+        numMatches.push({ num, start: m.index, contentStart: m.index + m[0].length });
       }
     }
-    if (numMatches.length >= 1) {
-      for (let i = 0; i < numMatches.length; i++) {
-        const cur = numMatches[i];
-        const nextStart = i + 1 < numMatches.length ? numMatches[i + 1].start : bodyText.length;
-        blocks.push({ num: cur.num, content: bodyText.slice(cur.contentStart, nextStart).trim() });
-      }
-    } else if (bodyText.length > 60) {
-      // Single pasted question without number
-      blocks.push({ num: 1, content: bodyText });
-    }
+  }
+  const numberedBlocks = buildBlocksFromMatches(numMatches);
+
+  const countValid = (candidate: Array<{ num: number; content: string }>) =>
+    candidate.reduce((acc, blk) => acc + (extractAlternatives(blk.content) ? 1 : 0), 0);
+
+  const explicitValid = countValid(explicitBlocks);
+  const numberedValid = countValid(numberedBlocks);
+
+  let blocks: Array<{ num: number; content: string }> = [];
+  if (explicitValid > 0 && explicitValid >= numberedValid) {
+    blocks = explicitBlocks;
+  } else if (numberedValid > 0) {
+    blocks = numberedBlocks;
+  } else if (bodyText.length > 60) {
+    blocks = [{ num: 1, content: bodyText }];
   }
 
   const isFullExam = blocks.length >= 30;
   const parsedQuestions: ParsedLocalQuestion[] = [];
+  const seenNumbers = new Set<number>();
+  const skippedQuestionNumbers: number[] = [];
   let detectedAnswersCount = 0;
 
   for (const blk of blocks) {
     if (parsedQuestions.length >= safeMax) break;
     const ext = extractAlternatives(blk.content);
-    if (!ext) continue;
+    if (!ext) {
+      if (!seenNumbers.has(blk.num)) skippedQuestionNumbers.push(blk.num);
+      continue;
+    }
+    if (seenNumbers.has(blk.num)) continue;
+    seenNumbers.add(blk.num);
 
     const fullText = `${ext.statement} ${ext.alternatives.map((a) => a.text).join(' ')}`;
     const discipline = classifyDiscipline(fullText, blk.num, isFullExam);
@@ -967,6 +987,18 @@ export function parseOabQuestionsFromText(
     });
   }
 
+  // Also detect any numeric gaps inside 1..maxNumber (e.g. if Q14 was missed between Q1..Q80)
+  if (parsedQuestions.length >= 5) {
+    const highestNum = parsedQuestions.reduce((mx, q) => Math.max(mx, q.questionNumber), 0);
+    const upperBound = Math.min(highestNum, safeMax);
+    for (let n = 1; n <= upperBound; n++) {
+      if (!seenNumbers.has(n) && !skippedQuestionNumbers.includes(n)) {
+        skippedQuestionNumbers.push(n);
+      }
+    }
+    skippedQuestionNumbers.sort((a, b) => a - b);
+  }
+
   const examTitle = `Simulado Oficial — ${detectedEdition} (${detectedYear})`;
   const summary = `${parsedQuestions.length} questões extraídas diretamente do PDF (modo local, sem API) referentes ao ${detectedEdition}.`;
   const gabaritoNotes = parsedQuestions
@@ -981,6 +1013,8 @@ export function parseOabQuestionsFromText(
     summary: summary.slice(0, 1900),
     gabaritoNotes,
     detectedAnswersCount,
+    detectedBlocksCount: Math.max(blocks.length, parsedQuestions.length + skippedQuestionNumbers.length),
+    skippedQuestionNumbers,
     questions: parsedQuestions,
     rawTextPreview: cleaned.slice(0, 4000),
   };

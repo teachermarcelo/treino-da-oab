@@ -80,8 +80,9 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({ onNavigate }
     return () => window.clearInterval(timer);
   }, [examDate]);
 
-  const totalAnswered = profile?.totalAnswered ?? answers.length;
-  const totalCorrect = profile?.totalCorrect ?? answers.filter((a) => a.isCorrect).length;
+  const totalAnswered = answers.length > 0 ? answers.length : (profile?.totalAnswered ?? 0);
+  const totalCorrect =
+    answers.length > 0 ? answers.filter((a) => a.isCorrect).length : (profile?.totalCorrect ?? 0);
   const totalWrong = Math.max(0, totalAnswered - totalCorrect);
   const accuracy = totalAnswered > 0 ? Math.round((totalCorrect / totalAnswered) * 100) : 0;
 

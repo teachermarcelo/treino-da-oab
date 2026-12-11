@@ -154,8 +154,11 @@ export const PerformanceView: React.FC<PerformanceViewProps> = ({ onOpenUpgrade 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
           {GAMIFICATION_ACHIEVEMENTS.map((ach) => {
             const unlocked = ach.check({
-              totalAnswered: profile?.totalAnswered ?? answers.length,
-              totalCorrect: profile?.totalCorrect ?? answers.filter((a) => a.isCorrect).length,
+              totalAnswered: answers.length > 0 ? answers.length : (profile?.totalAnswered ?? 0),
+              totalCorrect:
+                answers.length > 0
+                  ? answers.filter((a) => a.isCorrect).length
+                  : (profile?.totalCorrect ?? 0),
               streakDays: profile?.streakDays ?? 0,
               ethicsCorrect,
               mocksCompleted: mockAttempts.length,

@@ -85,6 +85,9 @@ interface OabContextValue {
 
   // Student mutations
   recordAnswer: (question: Question, selectedOption: 'A' | 'B' | 'C' | 'D') => Promise<boolean>;
+  recordAnswersBatch: (
+    entries: Array<{ question: Question; selectedOption: 'A' | 'B' | 'C' | 'D' }>,
+  ) => Promise<void>;
   toggleErrorBook: (question: Question, forceState?: boolean) => Promise<void>;
   advanceReviewStage: (answer: StudentAnswer, remembered: boolean) => Promise<void>;
   toggleFavorite: (question: Question) => Promise<void>;
@@ -246,19 +249,19 @@ export const OabDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
         ? query(collection(db, 'oabCalendar'), limit(20))
         : query(collection(db, 'oabCalendar'), where('editionNumber', '>=', 1), limit(20));
 
-      // Load questions according to access level
+      // Load questions according to access level (high limit so imported 80q exams are never truncated)
       const qQuery = userIsAdmin
-        ? query(collection(db, 'questions'), limit(150))
+        ? query(collection(db, 'questions'), limit(2000))
         : userIsPremium
-        ? query(collection(db, 'questions'), where('published', '==', true), limit(150))
-        : query(collection(db, 'questions'), where('published', '==', true), where('isFree', '==', true), limit(100));
+        ? query(collection(db, 'questions'), where('published', '==', true), limit(2000))
+        : query(collection(db, 'questions'), where('published', '==', true), where('isFree', '==', true), limit(500));
 
       // Load mock exams
       const mQuery = userIsAdmin
-        ? query(collection(db, 'mockExams'), limit(50))
+        ? query(collection(db, 'mockExams'), limit(200))
         : userIsPremium
-        ? query(collection(db, 'mockExams'), where('published', '==', true), limit(50))
-        : query(collection(db, 'mockExams'), where('published', '==', true), where('isFree', '==', true), limit(50));
+        ? query(collection(db, 'mockExams'), where('published', '==', true), limit(200))
+        : query(collection(db, 'mockExams'), where('published', '==', true), where('isFree', '==', true), limit(200));
 
       // Load legal updates
       const uQuery = userIsAdmin
@@ -306,17 +309,21 @@ export const OabDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
     }
   }, []);
 
-  const loadStudentData = useCallback(async (uid: string) => {
+  const loadStudentData = useCallback(async (uid: string, currentProfile?: UserProfile) => {
     try {
       const [ansSnap, favSnap, attSnap, planSnap, taskSnap] = await Promise.all([
-        getDocs(query(collection(db, 'users', uid, 'answers'), where('userId', '==', uid), limit(250))),
-        getDocs(query(collection(db, 'users', uid, 'favorites'), where('userId', '==', uid), limit(200))),
-        getDocs(query(collection(db, 'users', uid, 'mockAttempts'), where('userId', '==', uid), limit(50))),
+        getDocs(query(collection(db, 'users', uid, 'answers'), where('userId', '==', uid), limit(2000))),
+        getDocs(query(collection(db, 'users', uid, 'favorites'), where('userId', '==', uid), limit(500))),
+        getDocs(query(collection(db, 'users', uid, 'mockAttempts'), where('userId', '==', uid), limit(200))),
         getDocs(query(collection(db, 'users', uid, 'studyPlans'), where('userId', '==', uid), limit(5))),
-        getDocs(query(collection(db, 'users', uid, 'studyTasks'), where('userId', '==', uid), limit(150))),
+        getDocs(query(collection(db, 'users', uid, 'studyTasks'), where('userId', '==', uid), limit(200))),
       ]);
 
-      setAnswers(ansSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<StudentAnswer, 'id'>) })));
+      const loadedAnswers = ansSnap.docs.map((d) => ({
+        id: d.id,
+        ...(d.data() as Omit<StudentAnswer, 'id'>),
+      }));
+      setAnswers(loadedAnswers);
       setFavorites(favSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<FavoriteQuestion, 'id'>) })));
       setMockAttempts(
         attSnap.docs
@@ -330,6 +337,28 @@ export const OabDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
           .map((d) => ({ id: d.id, ...(d.data() as Omit<StudyTask, 'id'>) }))
           .sort((a, b) => a.dayNumber - b.dayNumber),
       );
+
+      // Auto-reconcile profile counters against authoritative answers collection if drifted
+      if (currentProfile && loadedAnswers.length < 2000) {
+        const exactAnswered = loadedAnswers.length;
+        const exactCorrect = loadedAnswers.filter((a) => a.isCorrect).length;
+        if (currentProfile.totalAnswered !== exactAnswered || currentProfile.totalCorrect !== exactCorrect) {
+          setProfile((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  totalAnswered: exactAnswered,
+                  totalCorrect: exactCorrect,
+                }
+              : prev,
+          );
+          void updateDoc(doc(db, 'users', uid), {
+            totalAnswered: exactAnswered,
+            totalCorrect: exactCorrect,
+            updatedAt: serverTimestamp(),
+          }).catch(() => {});
+        }
+      }
     } catch (err) {
       handleFirestoreError(err, OperationType.LIST, `users/${uid}`);
     }
@@ -451,7 +480,10 @@ export const OabDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
                     new Date(loadedProfile.subscriptionEndsAt).getTime() > Date.now(),
                 ))));
 
-        await Promise.all([loadStudentData(user.uid), loadCatalogs(effectiveAdmin, effectivePremium)]);
+        await Promise.all([
+          loadStudentData(user.uid, loadedProfile),
+          loadCatalogs(effectiveAdmin, effectivePremium),
+        ]);
       } catch (err) {
         console.error('Auth hydration error:', err);
         setErrorBanner('Não foi possível sincronizar seu perfil agora. Tente atualizar a página.');
@@ -516,7 +548,23 @@ export const OabDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
           });
         }
 
-        // Compute streak & profile counters
+        const updatedAnswer: StudentAnswer = {
+          id: question.id,
+          userId: firebaseUser.uid,
+          questionId: question.id,
+          discipline: question.discipline,
+          subject: question.subject,
+          selectedOption,
+          isCorrect,
+          inErrorBook: existingAns ? (isCorrect ? existingAns.inErrorBook : true) : !isCorrect,
+          reviewStage: existingAns ? (isCorrect ? Math.min(5, existingAns.reviewStage + 1) : 1) : isCorrect ? 2 : 1,
+          nextReviewDate,
+        };
+
+        const mergedAnswers = [updatedAnswer, ...answers.filter((a) => a.questionId !== question.id)];
+        const exactTotalAnswered = mergedAnswers.length;
+        const exactTotalCorrect = mergedAnswers.filter((a) => a.isCorrect).length;
+
         const yesterday = addDaysISO(new Date(), -1);
         const nextStreak =
           profile.lastStudyDate === today
@@ -524,15 +572,11 @@ export const OabDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
             : profile.lastStudyDate === yesterday
             ? profile.streakDays + 1
             : 1;
-        const nextTotalAnswered = profile.totalAnswered + (existingAns ? 0 : 1);
-        const nextTotalCorrect =
-          profile.totalCorrect +
-          (!existingAns ? (isCorrect ? 1 : 0) : !existingAns.isCorrect && isCorrect ? 1 : 0);
         const xpGain = isCorrect ? 15 : 5;
 
         await updateDoc(doc(db, 'users', firebaseUser.uid), {
-          totalAnswered: nextTotalAnswered,
-          totalCorrect: Math.min(nextTotalAnswered, nextTotalCorrect),
+          totalAnswered: exactTotalAnswered,
+          totalCorrect: exactTotalCorrect,
           xpPoints: profile.xpPoints + xpGain,
           streakDays: nextStreak,
           lastStudyDate: today,
@@ -543,8 +587,8 @@ export const OabDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
           prev
             ? {
                 ...prev,
-                totalAnswered: nextTotalAnswered,
-                totalCorrect: Math.min(nextTotalAnswered, nextTotalCorrect),
+                totalAnswered: exactTotalAnswered,
+                totalCorrect: exactTotalCorrect,
                 xpPoints: prev.xpPoints + xpGain,
                 streakDays: nextStreak,
                 lastStudyDate: today,
@@ -552,26 +596,123 @@ export const OabDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
             : prev,
         );
 
-        setAnswers((prev) => {
-          const updated: StudentAnswer = {
-            id: question.id,
-            userId: firebaseUser.uid,
-            questionId: question.id,
-            discipline: question.discipline,
-            subject: question.subject,
-            selectedOption,
-            isCorrect,
-            inErrorBook: existingAns ? (isCorrect ? existingAns.inErrorBook : true) : !isCorrect,
-            reviewStage: existingAns ? (isCorrect ? Math.min(5, existingAns.reviewStage + 1) : 1) : isCorrect ? 2 : 1,
-            nextReviewDate,
-          };
-          const filtered = prev.filter((a) => a.questionId !== question.id);
-          return [updated, ...filtered];
-        });
+        setAnswers(mergedAnswers);
       } catch (err) {
         handleFirestoreError(err, OperationType.WRITE, `users/${firebaseUser.uid}/answers/${question.id}`);
       }
       return isCorrect;
+    },
+    [answers, firebaseUser, profile],
+  );
+
+  const recordAnswersBatch = useCallback(
+    async (entries: Array<{ question: Question; selectedOption: 'A' | 'B' | 'C' | 'D' }>) => {
+      if (!firebaseUser || !profile || entries.length === 0) return;
+
+      const today = new Date().toISOString().slice(0, 10);
+      const existingMap = new Map<string, StudentAnswer>(answers.map((a) => [a.questionId, a]));
+
+      // Deduplicate by questionId (last entry wins)
+      const deduped = new Map<string, { question: Question; selectedOption: 'A' | 'B' | 'C' | 'D' }>();
+      entries.forEach((e) => deduped.set(e.question.id, e));
+      const uniqueEntries = Array.from(deduped.values());
+
+      let xpGain = 0;
+      const nextMap = new Map<string, StudentAnswer>(existingMap);
+
+      try {
+        const CHUNK_SIZE = 25;
+        for (let offset = 0; offset < uniqueEntries.length; offset += CHUNK_SIZE) {
+          const chunk = uniqueEntries.slice(offset, offset + CHUNK_SIZE);
+          const batch = writeBatch(db);
+
+          for (const { question, selectedOption } of chunk) {
+            const isCorrect = selectedOption === question.correctOption;
+            const existingAns = existingMap.get(question.id);
+            const nextReviewDate = addDaysISO(new Date(), isCorrect ? 7 : 1);
+            const answerRef = doc(db, 'users', firebaseUser.uid, 'answers', question.id);
+            xpGain += isCorrect ? 15 : 5;
+
+            const updatedAnswer: StudentAnswer = {
+              id: question.id,
+              userId: firebaseUser.uid,
+              questionId: question.id,
+              discipline: question.discipline.slice(0, 80),
+              subject: question.subject.slice(0, 140),
+              selectedOption,
+              isCorrect,
+              inErrorBook: existingAns ? (isCorrect ? existingAns.inErrorBook : true) : !isCorrect,
+              reviewStage: existingAns ? (isCorrect ? Math.min(5, existingAns.reviewStage + 1) : 1) : isCorrect ? 2 : 1,
+              nextReviewDate,
+            };
+            nextMap.set(question.id, updatedAnswer);
+
+            if (existingAns) {
+              batch.update(answerRef, {
+                selectedOption,
+                isCorrect,
+                inErrorBook: updatedAnswer.inErrorBook,
+                reviewStage: updatedAnswer.reviewStage,
+                nextReviewDate,
+                updatedAt: serverTimestamp(),
+              });
+            } else {
+              batch.set(answerRef, {
+                userId: firebaseUser.uid,
+                questionId: question.id,
+                discipline: updatedAnswer.discipline,
+                subject: updatedAnswer.subject,
+                selectedOption,
+                isCorrect,
+                inErrorBook: updatedAnswer.inErrorBook,
+                reviewStage: updatedAnswer.reviewStage,
+                nextReviewDate,
+                createdAt: serverTimestamp(),
+                updatedAt: serverTimestamp(),
+              });
+            }
+          }
+
+          await batch.commit();
+        }
+
+        const mergedAnswers = Array.from(nextMap.values());
+        const exactTotalAnswered = mergedAnswers.length;
+        const exactTotalCorrect = mergedAnswers.filter((a) => a.isCorrect).length;
+
+        const yesterday = addDaysISO(new Date(), -1);
+        const nextStreak =
+          profile.lastStudyDate === today
+            ? profile.streakDays
+            : profile.lastStudyDate === yesterday
+            ? profile.streakDays + 1
+            : 1;
+
+        await updateDoc(doc(db, 'users', firebaseUser.uid), {
+          totalAnswered: exactTotalAnswered,
+          totalCorrect: exactTotalCorrect,
+          xpPoints: profile.xpPoints + xpGain,
+          streakDays: nextStreak,
+          lastStudyDate: today,
+          updatedAt: serverTimestamp(),
+        });
+
+        setProfile((prev) =>
+          prev
+            ? {
+                ...prev,
+                totalAnswered: exactTotalAnswered,
+                totalCorrect: exactTotalCorrect,
+                xpPoints: prev.xpPoints + xpGain,
+                streakDays: nextStreak,
+                lastStudyDate: today,
+              }
+            : prev,
+        );
+        setAnswers(mergedAnswers);
+      } catch (err) {
+        handleFirestoreError(err, OperationType.WRITE, `users/${firebaseUser.uid}/answers`);
+      }
     },
     [answers, firebaseUser, profile],
   );
@@ -1397,6 +1538,7 @@ export const OabDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
         loginWithGoogle,
         logout,
         recordAnswer,
+        recordAnswersBatch,
         toggleErrorBook,
         advanceReviewStage,
         toggleFavorite,

@@ -45,6 +45,7 @@ interface ExtractedQuestion {
 }
 
 interface PdfQuestionImporterProps {
+  mode?: 'questoes' | 'simulado';
   onClose: () => void;
   onSuccess: (message: string) => void;
   saveQuestionsBatch: (
@@ -69,12 +70,15 @@ function fileToBase64(file: File): Promise<string> {
 }
 
 export const PdfQuestionImporter: React.FC<PdfQuestionImporterProps> = ({
+  mode = 'questoes',
   onClose,
   onSuccess,
   saveQuestionsBatch,
   saveMockExam,
   saveCommentedExam,
 }) => {
+  const isSimuladoMode = mode === 'simulado';
+
   // Default to 'local' (100% browser-side, zero AI API key required!)
   const [engineMode, setEngineMode] = useState<'local' | 'ai'>('local');
   const [inputMode, setInputMode] = useState<'pdf' | 'text'>('pdf');
@@ -92,8 +96,9 @@ export const PdfQuestionImporter: React.FC<PdfQuestionImporterProps> = ({
   // Auto-generate Mock Exam & Commented Exam toggles
   const [createMock, setCreateMock] = useState(true);
   const [mockTitle, setMockTitle] = useState('');
+  const [mockCategory, setMockCategory] = useState<MockExam['category']>('official');
   const [mockDuration, setMockDuration] = useState(300);
-  const [createCommented, setCreateCommented] = useState(true);
+  const [createCommented, setCreateCommented] = useState(!isSimuladoMode);
   const [commentedTitle, setCommentedTitle] = useState('');
   const [commentedExamType, setCommentedExamType] = useState('Prova Tipo 1 — Branca');
 
@@ -221,13 +226,21 @@ export const PdfQuestionImporter: React.FC<PdfQuestionImporterProps> = ({
     setCommentedTitle(`${result.examEdition} — Prova Comentada`);
     setExpandedIdx(0);
 
+    const gapWarning =
+      result.skippedQuestionNumbers.length > 0
+        ? ` · Atenção: faltou extrair ${result.skippedQuestionNumbers
+            .slice(0, 12)
+            .map((n) => `Q${n}`)
+            .join(', ')}${result.skippedQuestionNumbers.length > 12 ? '...' : ''}.`
+        : '';
+
     if (result.detectedAnswersCount > 0) {
       setInfoMsg(
-        `${result.questions.length} questões extraídas localmente sem API (${result.detectedAnswersCount} com gabarito identificado automaticamente)!`,
+        `${result.questions.length} questões contabilizadas localmente sem API (${result.detectedAnswersCount} com gabarito identificado automaticamente)${gapWarning}`,
       );
     } else {
       setInfoMsg(
-        `${result.questions.length} questões extraídas localmente sem API! Você pode enviar o PDF do gabarito ou colar "1-A 2-C 3-B..." acima para preencher todos os gabaritos em 1 clique.`,
+        `${result.questions.length} questões contabilizadas localmente sem API! Envie o PDF do gabarito ou cole "1-A 2-C 3-B..." acima para preencher todos os gabaritos em 1 clique${gapWarning}`,
       );
     }
   };
@@ -366,7 +379,7 @@ export const PdfQuestionImporter: React.FC<PdfQuestionImporterProps> = ({
         await saveMockExam({
           id: `mock_pdf_${Date.now()}`,
           title: (mockTitle.trim() || `Simulado — ${examEdition}`).slice(0, 180),
-          category: 'official',
+          category: mockCategory,
           examEdition: examEdition.trim().slice(0, 60),
           year,
           durationMinutes: Math.max(10, Math.min(360, Number(mockDuration) || 60)),
@@ -426,10 +439,22 @@ export const PdfQuestionImporter: React.FC<PdfQuestionImporterProps> = ({
           </div>
           <div>
             <h3 className="text-base font-bold text-[#0B1B3A]">
-              Importador de PDF → Questões, Simulados e Provas Comentadas
+              {isSimuladoMode
+                ? 'Importar e Extrair PDF de Simulado OAB'
+                : 'Importador de PDF → Questões, Simulados e Provas Comentadas'}
             </h3>
             <p className="text-xs text-slate-600 mt-0.5">
-              Lê PDFs oficiais da OAB/FGV (inclusive layout de 2 colunas com até 80 questões) <strong>direto no navegador, sem precisar de API ou chave de IA</strong> — e opcionalmente aceita enriquecimento por IA.
+              {isSimuladoMode ? (
+                <>
+                  Envie o PDF do simulado ou prova oficial (inclusive 2 colunas com até 80 questões) para extrair tudo{' '}
+                  <strong>direto no navegador, sem API</strong>, e já publicar o Simulado completo com cronômetro e gabarito.
+                </>
+              ) : (
+                <>
+                  Lê PDFs oficiais da OAB/FGV (inclusive layout de 2 colunas com até 80 questões){' '}
+                  <strong>direto no navegador, sem precisar de API ou chave de IA</strong> — e opcionalmente aceita enriquecimento por IA.
+                </>
+              )}
             </p>
           </div>
         </div>
@@ -510,7 +535,11 @@ export const PdfQuestionImporter: React.FC<PdfQuestionImporterProps> = ({
           <label className="flex flex-col items-center justify-center border-2 border-dashed border-slate-300 hover:border-[#0B1B3A] rounded-xl p-5 bg-white transition-colors cursor-pointer text-center">
             <Upload className="w-6 h-6 text-[#0B1B3A] mb-1.5" />
             <span className="text-sm font-semibold text-[#0B1B3A]">
-              {selectedFile ? selectedFile.name : '1. Selecionar PDF da Prova OAB'}
+              {selectedFile
+                ? selectedFile.name
+                : isSimuladoMode
+                ? '1. Selecionar PDF do Simulado / Prova OAB'
+                : '1. Selecionar PDF da Prova OAB'}
             </span>
             <span className="text-xs text-slate-500 mt-1">
               {selectedFile
@@ -851,24 +880,35 @@ export const PdfQuestionImporter: React.FC<PdfQuestionImporterProps> = ({
                 Criar Simulado automático com estas questões
               </label>
               {createMock && (
-                <div className="grid grid-cols-3 gap-2">
-                  <input
-                    type="text"
-                    value={mockTitle}
-                    onChange={(e) => setMockTitle(e.target.value)}
-                    placeholder="Título do simulado"
-                    className="col-span-2 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs"
-                  />
-                  <input
-                    type="number"
-                    min={10}
-                    max={360}
-                    value={mockDuration}
-                    onChange={(e) => setMockDuration(Number(e.target.value))}
-                    placeholder="Min"
-                    title="Duração em minutos (ex.: 300 = 5h)"
-                    className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs tabular-nums"
-                  />
+                <div className="space-y-2">
+                  <div className="grid grid-cols-3 gap-2">
+                    <input
+                      type="text"
+                      value={mockTitle}
+                      onChange={(e) => setMockTitle(e.target.value)}
+                      placeholder="Título do simulado"
+                      className="col-span-2 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs"
+                    />
+                    <input
+                      type="number"
+                      min={10}
+                      max={360}
+                      value={mockDuration}
+                      onChange={(e) => setMockDuration(Number(e.target.value))}
+                      placeholder="Min"
+                      title="Duração em minutos (ex.: 300 = 5h)"
+                      className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs tabular-nums"
+                    />
+                  </div>
+                  <select
+                    value={mockCategory}
+                    onChange={(e) => setMockCategory(e.target.value as MockExam['category'])}
+                    className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-700"
+                  >
+                    <option value="official">Categoria: Prova Oficial Anterior</option>
+                    <option value="inedito">Categoria: Simulado Inédito</option>
+                    <option value="etica">Categoria: Especial Ética Profissional</option>
+                  </select>
                 </div>
               )}
             </div>
@@ -922,9 +962,9 @@ export const PdfQuestionImporter: React.FC<PdfQuestionImporterProps> = ({
               ) : (
                 <>
                   <CheckCircle2 className="w-4 h-4" />
-                  Publicar no Banco
-                  {createMock ? ' + Simulado' : ''}
-                  {createCommented ? ' + Prova Comentada' : ''}
+                  {isSimuladoMode
+                    ? `Publicar Simulado + ${selectedCount} Questões${createCommented ? ' + Prova Comentada' : ''}`
+                    : `Publicar no Banco${createMock ? ' + Simulado' : ''}${createCommented ? ' + Prova Comentada' : ''}`}
                 </>
               )}
             </button>

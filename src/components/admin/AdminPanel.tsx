@@ -225,9 +225,10 @@ const AdminPanelInner: React.FC<AdminPanelInnerProps> = ({
   const [bulkJson, setBulkJson] = useState('');
   const [qSearch, setQSearch] = useState('');
 
-  // Mock form
+  // Mock form & PDF import
   const [mForm, setMForm] = useState<Omit<MockExam, 'createdAt' | 'updatedAt'>>(EMPTY_MOCK);
   const [showMForm, setShowMForm] = useState(false);
+  const [showMockPdfImport, setShowMockPdfImport] = useState(false);
 
   // Commented exam form
   const [eForm, setEForm] = useState<Omit<CommentedExam, 'createdAt' | 'updatedAt'>>(EMPTY_EXAM);
@@ -272,6 +273,12 @@ const AdminPanelInner: React.FC<AdminPanelInnerProps> = ({
       updatesCount: legalUpdates.length,
     };
   }, [allUsers, commentedExams.length, legalUpdates.length, mockExams.length, questions.length]);
+
+  const validQuestionIds = useMemo(() => new Set(questions.map((q) => q.id)), [questions]);
+  const publishedQuestionsCount = useMemo(
+    () => questions.filter((q) => q.published).length,
+    [questions],
+  );
 
   const disciplineDistribution = useMemo(() => {
     const counts = new Map<string, number>();
@@ -407,14 +414,17 @@ const AdminPanelInner: React.FC<AdminPanelInnerProps> = ({
 
   const handleSaveMock = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!mForm.title.trim() || mForm.questionIds.length === 0) {
-      showToast('err', 'Informe o título e selecione ao menos uma questão para o simulado.');
+    const cleanedQuestionIds = Array.from(new Set(mForm.questionIds)).filter((id) =>
+      validQuestionIds.has(id),
+    );
+    if (!mForm.title.trim() || cleanedQuestionIds.length === 0) {
+      showToast('err', 'Informe o título e selecione ao menos uma questão válida para o simulado.');
       return;
     }
     setBusy(true);
     try {
-      await saveMockExam({ ...mForm, id: mForm.id || slugId('mock') });
-      showToast('ok', 'Simulado salvo e publicado com sucesso.');
+      await saveMockExam({ ...mForm, questionIds: cleanedQuestionIds, id: mForm.id || slugId('mock') });
+      showToast('ok', `Simulado salvo com ${cleanedQuestionIds.length} questão(ões) vinculadas.`);
       setMForm(EMPTY_MOCK);
       setShowMForm(false);
     } catch {
@@ -1066,15 +1076,22 @@ const AdminPanelInner: React.FC<AdminPanelInnerProps> = ({
               </form>
             )}
 
-            <div className="relative max-w-sm">
-              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-              <input
-                type="text"
-                value={qSearch}
-                onChange={(e) => setQSearch(e.target.value)}
-                placeholder="Filtrar questões..."
-                className="w-full pl-9 pr-3 py-2 text-sm rounded-lg border border-slate-200"
-              />
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="relative flex-1 max-w-sm">
+                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={qSearch}
+                  onChange={(e) => setQSearch(e.target.value)}
+                  placeholder="Filtrar questões..."
+                  className="w-full pl-9 pr-3 py-2 text-sm rounded-lg border border-slate-200"
+                />
+              </div>
+              <p className="text-xs font-mono text-slate-600 tabular-nums">
+                Exibindo <strong className="text-[#0B1B3A]">{filteredQuestions.length}</strong> de{' '}
+                <strong className="text-[#0B1B3A]">{questions.length}</strong> questões ({publishedQuestionsCount}{' '}
+                publicadas)
+              </p>
             </div>
 
             <div className="divide-y divide-slate-100">
@@ -1143,23 +1160,50 @@ const AdminPanelInner: React.FC<AdminPanelInnerProps> = ({
       {/* TAB 4: SIMULADOS */}
       {activeTab === 'simulados' && (
         <div className="bg-white rounded-xl border border-slate-200 p-6 space-y-5">
-          <div className="flex items-center justify-between gap-3">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
               <h2 className="text-base font-semibold text-[#0B1B3A]">Gerenciador de Simulados</h2>
-              <p className="text-xs text-slate-500">Crie simulados oficiais, inéditos ou temáticos de Ética Profissional.</p>
+              <p className="text-xs text-slate-500">
+                Importe e extraia simulados completos diretamente de PDFs (sem API de IA) ou monte simulados oficiais, inéditos e temáticos.
+              </p>
             </div>
-            <button
-              type="button"
-              onClick={() => {
-                setMForm(EMPTY_MOCK);
-                setShowMForm((v) => !v);
-              }}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#0B1B3A] text-white text-xs font-semibold hover:bg-[#132952] cursor-pointer"
-            >
-              <Plus className="w-3.5 h-3.5" />
-              Novo Simulado
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setShowMockPdfImport((v) => !v);
+                  setShowMForm(false);
+                }}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#EAB308] text-xs font-bold text-[#0B1B3A] hover:bg-[#FACC15] cursor-pointer shadow-xs"
+              >
+                <Upload className="w-3.5 h-3.5" />
+                Importar PDF de Simulado
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setMForm(EMPTY_MOCK);
+                  setShowMForm((v) => !v);
+                  setShowMockPdfImport(false);
+                }}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#0B1B3A] text-white text-xs font-semibold hover:bg-[#132952] cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                Novo Simulado
+              </button>
+            </div>
           </div>
+
+          {showMockPdfImport && (
+            <PdfQuestionImporter
+              mode="simulado"
+              onClose={() => setShowMockPdfImport(false)}
+              onSuccess={(msg) => showToast('ok', msg)}
+              saveQuestionsBatch={saveQuestionsBatch}
+              saveMockExam={saveMockExam}
+              saveCommentedExam={saveCommentedExam}
+            />
+          )}
 
           {showMForm && (
             <form onSubmit={(e) => void handleSaveMock(e)} className="border border-slate-200 rounded-lg p-5 bg-slate-50 space-y-4">
@@ -1291,12 +1335,16 @@ const AdminPanelInner: React.FC<AdminPanelInnerProps> = ({
           )}
 
           <div className="divide-y divide-slate-100">
-            {mockExams.map((m) => (
+            {mockExams.map((m) => {
+              const linkedValid = m.questionIds.filter((id) => validQuestionIds.has(id)).length;
+              return (
               <div key={m.id} className="py-3.5 flex items-center justify-between gap-4">
                 <div>
                   <p className="text-sm font-semibold text-[#0B1B3A]">{m.title}</p>
                   <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
-                    {m.questionIds.length} questões · {m.durationMinutes} min · {m.isFree ? 'Gratuito' : 'Premium'}
+                    {linkedValid} questões ativas
+                    {linkedValid !== m.questionIds.length ? ` (${m.questionIds.length} vinculadas)` : ''} ·{' '}
+                    {m.durationMinutes} min · {m.isFree ? 'Gratuito' : 'Premium'}
                   </p>
                 </div>
                 <div className="flex items-center gap-2">
@@ -1305,6 +1353,7 @@ const AdminPanelInner: React.FC<AdminPanelInnerProps> = ({
                     onClick={() => {
                       setMForm({ ...m });
                       setShowMForm(true);
+                      setShowMockPdfImport(false);
                     }}
                     className="px-2.5 py-1.5 rounded-md border border-slate-200 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
                   >
@@ -1325,7 +1374,8 @@ const AdminPanelInner: React.FC<AdminPanelInnerProps> = ({
                   </button>
                 </div>
               </div>
-            ))}
+              );
+            })}
           </div>
         </div>
       )}
