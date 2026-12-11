@@ -91,8 +91,9 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-[#040B1A]/80 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
-      <div className="relative w-full max-w-lg rounded-2xl bg-white dark:bg-[#0B1B3A] border border-slate-200 dark:border-[#E5B84B]/60 shadow-2xl overflow-hidden text-[#0F172A] dark:text-slate-100">
+    <div className="fixed inset-0 z-50 bg-[#040B1A]/80 backdrop-blur-xs overflow-y-auto">
+      <div className="min-h-full flex items-center justify-center p-4 py-8">
+        <div className="relative w-full max-w-lg rounded-2xl bg-white dark:bg-[#0B1B3A] border border-slate-200 dark:border-[#E5B84B]/60 shadow-2xl overflow-hidden text-[#0F172A] dark:text-slate-100">
         {/* Top Navy + Gold Header */}
         <div className="bg-gradient-to-r from-[#081530] to-[#122954] px-6 py-5 text-white flex items-start justify-between gap-4 border-b border-[#E5B84B]/30">
           <div className="flex items-center gap-3">
@@ -252,6 +253,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
               Já tenho conta · Entrar
             </button>
           </div>
+        </div>
         </div>
       </div>
     </div>
