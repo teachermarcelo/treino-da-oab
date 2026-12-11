@@ -4,7 +4,10 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  Cpu,
+  FileCheck2,
   FileText,
+  KeyRound,
   Loader2,
   Sparkles,
   Upload,
@@ -13,8 +16,14 @@ import {
 import { authFetch } from '../../lib/firebase';
 import { OAB_DISCIPLINES } from '../../data/oabSeedData';
 import type { CommentedExam, MockExam, Question } from '../../types/oab';
+import {
+  extractTextFromPdfFile,
+  parseGabaritoText,
+  parseOabQuestionsFromText,
+} from '../../utils/oabPdfParser';
 
 interface ExtractedQuestion {
+  questionNumber: number;
   discipline: string;
   subject: string;
   board: string;
@@ -24,6 +33,7 @@ interface ExtractedQuestion {
   statement: string;
   alternatives: Array<{ letter: 'A' | 'B' | 'C' | 'D'; text: string }>;
   correctOption: 'A' | 'B' | 'C' | 'D';
+  hasDetectedAnswer?: boolean;
   explanation: string;
   wrongAlternativesAnalysis?: string;
   legalBasis: string;
@@ -37,7 +47,10 @@ interface ExtractedQuestion {
 interface PdfQuestionImporterProps {
   onClose: () => void;
   onSuccess: (message: string) => void;
-  saveQuestion: (q: Omit<Question, 'createdAt' | 'updatedAt'>) => Promise<void>;
+  saveQuestionsBatch: (
+    items: Array<Omit<Question, 'createdAt' | 'updatedAt'>>,
+    onProgress?: (done: number, total: number) => void,
+  ) => Promise<void>;
   saveMockExam: (m: Omit<MockExam, 'createdAt' | 'updatedAt'>) => Promise<void>;
   saveCommentedExam: (e: Omit<CommentedExam, 'createdAt' | 'updatedAt'>) => Promise<void>;
 }
@@ -58,42 +71,49 @@ function fileToBase64(file: File): Promise<string> {
 export const PdfQuestionImporter: React.FC<PdfQuestionImporterProps> = ({
   onClose,
   onSuccess,
-  saveQuestion,
+  saveQuestionsBatch,
   saveMockExam,
   saveCommentedExam,
 }) => {
+  // Default to 'local' (100% browser-side, zero AI API key required!)
+  const [engineMode, setEngineMode] = useState<'local' | 'ai'>('local');
   const [inputMode, setInputMode] = useState<'pdf' | 'text'>('pdf');
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  const [gabaritoFile, setGabaritoFile] = useState<File | null>(null);
+  const [gabaritoText, setGabaritoText] = useState('');
   const [rawText, setRawText] = useState('');
-  const [examEdition, setExamEdition] = useState('42º Exame OAB');
-  const [year, setYear] = useState(2025);
-  const [maxQuestions, setMaxQuestions] = useState(20);
+
+  const [examEdition, setExamEdition] = useState('47º Exame OAB');
+  const [year, setYear] = useState(2026);
+  const [maxQuestions, setMaxQuestions] = useState(80);
   const [generateComments, setGenerateComments] = useState(true);
   const [isFree, setIsFree] = useState(false);
 
   // Auto-generate Mock Exam & Commented Exam toggles
   const [createMock, setCreateMock] = useState(true);
   const [mockTitle, setMockTitle] = useState('');
-  const [mockDuration, setMockDuration] = useState(60);
+  const [mockDuration, setMockDuration] = useState(300);
   const [createCommented, setCreateCommented] = useState(true);
   const [commentedTitle, setCommentedTitle] = useState('');
   const [commentedExamType, setCommentedExamType] = useState('Prova Tipo 1 — Branca');
 
   // Extraction state
   const [extracting, setExtracting] = useState(false);
+  const [extractStatus, setExtractStatus] = useState('');
   const [publishing, setPublishing] = useState(false);
   const [publishProgress, setPublishProgress] = useState('');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [infoMsg, setInfoMsg] = useState<string | null>(null);
   const [extracted, setExtracted] = useState<ExtractedQuestion[]>([]);
   const [summaryText, setSummaryText] = useState('');
   const [gabaritoNotes, setGabaritoNotes] = useState('');
   const [expandedIdx, setExpandedIdx] = useState<number | null>(0);
 
   const fileSizeMb = selectedFile ? selectedFile.size / (1024 * 1024) : 0;
-  const isVercelHost = typeof window !== 'undefined' && window.location.hostname.includes('vercel.app');
 
   const handleFileChange = (file: File | null) => {
     setErrorMsg(null);
+    setInfoMsg(null);
     if (!file) {
       setSelectedFile(null);
       return;
@@ -102,92 +122,194 @@ export const PdfQuestionImporter: React.FC<PdfQuestionImporterProps> = ({
       setErrorMsg('Selecione um arquivo no formato .pdf.');
       return;
     }
-    if (file.size > 10 * 1024 * 1024) {
-      setErrorMsg('Arquivo acima de 10 MB. Divida o PDF ou use a aba "Colar texto do PDF".');
+    if (engineMode === 'ai' && file.size > 10 * 1024 * 1024) {
+      setErrorMsg('No modo IA o limite é 10 MB. Use o Modo Local (Sem API) que lê qualquer tamanho!');
       return;
     }
     setSelectedFile(file);
   };
 
-  const handleExtract = async () => {
-    setErrorMsg(null);
-    if (inputMode === 'pdf' && !selectedFile) {
-      setErrorMsg('Selecione um arquivo PDF com questões da OAB antes de extrair.');
-      return;
+  const handleGabaritoFileChange = async (file: File | null) => {
+    setGabaritoFile(file);
+    if (!file) return;
+    try {
+      setExtractStatus('Lendo PDF do gabarito localmente...');
+      const text = await extractTextFromPdfFile(file);
+      setGabaritoText(text);
+      const parsedMap = parseGabaritoText(text);
+      if (parsedMap.size > 0) {
+        setInfoMsg(`Gabarito lido com sucesso: ${parsedMap.size} respostas identificadas!`);
+        if (extracted.length > 0) {
+          applyGabaritoMap(parsedMap);
+        }
+      } else {
+        setInfoMsg('PDF de gabarito lido. Confira o texto extraído abaixo se precisar ajustar.');
+      }
+    } catch {
+      setErrorMsg('Não foi possível ler o PDF de gabarito. Você pode colar o gabarito em texto (ex: 1-A 2-C 3-B).');
+    } finally {
+      setExtractStatus('');
     }
-    if (inputMode === 'text' && rawText.trim().length < 30) {
+  };
+
+  const applyGabaritoMap = (gMap: Map<number, 'A' | 'B' | 'C' | 'D'>) => {
+    if (gMap.size === 0) return;
+    let applied = 0;
+    setExtracted((prev) =>
+      prev.map((q, idx) => {
+        const hit = gMap.get(q.questionNumber) || gMap.get(idx + 1);
+        if (!hit) return q;
+        applied++;
+        return {
+          ...q,
+          correctOption: hit,
+          hasDetectedAnswer: true,
+          explanation: q.explanation.includes('Selecione ou aplique o gabarito')
+            ? `Gabarito oficial: Alternativa ${hit}. Referência principal: ${q.legalBasis} (${q.lawArticle}).`
+            : q.explanation,
+        };
+      }),
+    );
+    setInfoMsg(`Gabarito aplicado automaticamente em ${applied} questão(ões)!`);
+  };
+
+  const handleExtractLocal = async () => {
+    let sourceText = rawText.trim();
+    const sourceFileName = selectedFile?.name || `${examEdition.trim() || 'prova-oab'}.txt`;
+
+    if (inputMode === 'pdf') {
+      if (!selectedFile) {
+        setErrorMsg('Selecione o arquivo PDF da prova antes de extrair.');
+        return;
+      }
+      setExtractStatus('Lendo páginas do PDF no navegador (sem API)...');
+      sourceText = await extractTextFromPdfFile(selectedFile, (page, total) => {
+        setExtractStatus(`Lendo página ${page} de ${total} localmente...`);
+      });
+      if (sourceText.trim().length < 40) {
+        throw new Error(
+          'Este PDF parece ser composto apenas por imagens escaneadas (sem camada de texto selecionável). Copie o texto com OCR ou use um PDF oficial digital (como os cadernos da FGV/OAB).',
+        );
+      }
+    } else if (sourceText.length < 30) {
       setErrorMsg('Cole o texto das questões (mínimo 30 caracteres).');
       return;
     }
-    if (inputMode === 'pdf' && isVercelHost && fileSizeMb > 3.2) {
-      setErrorMsg(
-        'Na Vercel, o limite por upload direto de PDF é ~3,2 MB. Divida o PDF em partes menores ou use a aba "Colar texto do PDF".',
+
+    setExtractStatus('Separando enunciados, alternativas A–D, disciplinas e gabarito...');
+    const result = parseOabQuestionsFromText(sourceText, {
+      examEdition: examEdition.trim(),
+      year,
+      fileName: sourceFileName,
+      gabaritoText,
+      maxQuestions,
+    });
+
+    if (result.questions.length === 0) {
+      throw new Error(
+        'Não foi possível identificar questões no formato A), B), C), D). Verifique se o PDF possui enunciados seguidos de 4 alternativas ou cole o texto na aba "Colar texto".',
       );
-      return;
     }
 
+    setExtracted(result.questions.map((q) => ({ ...q, selected: true })));
+    setSummaryText(result.summary);
+    setGabaritoNotes(result.gabaritoNotes);
+    setExamEdition(result.examEdition);
+    setYear(result.year);
+    setMockTitle(result.examTitle);
+    setMockDuration(result.questions.length >= 60 ? 300 : Math.max(15, result.questions.length * 4));
+    setCommentedTitle(`${result.examEdition} — Prova Comentada`);
+    setExpandedIdx(0);
+
+    if (result.detectedAnswersCount > 0) {
+      setInfoMsg(
+        `${result.questions.length} questões extraídas localmente sem API (${result.detectedAnswersCount} com gabarito identificado automaticamente)!`,
+      );
+    } else {
+      setInfoMsg(
+        `${result.questions.length} questões extraídas localmente sem API! Você pode enviar o PDF do gabarito ou colar "1-A 2-C 3-B..." acima para preencher todos os gabaritos em 1 clique.`,
+      );
+    }
+  };
+
+  const handleExtractAi = async () => {
+    const payload: Record<string, unknown> = {
+      examEdition: examEdition.trim(),
+      year,
+      maxQuestions: Math.min(40, maxQuestions),
+      generateComments,
+    };
+    if (inputMode === 'pdf' && selectedFile) {
+      payload.pdfBase64 = await fileToBase64(selectedFile);
+      payload.fileName = selectedFile.name;
+    } else {
+      payload.rawText = rawText.trim();
+      payload.fileName = `${examEdition.trim() || 'prova-oab'}.txt`;
+    }
+
+    setExtractStatus('Enviando para análise com IA Gemini...');
+    const res = await authFetch('/api/admin/import-pdf', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+
+    const contentType = res.headers.get('content-type') || '';
+    if (!contentType.includes('application/json')) {
+      throw new Error(
+        'A API de IA não está configurada neste domínio (GEMINI_API_KEY ausente). Troque para o "Modo Local (Sem API)" acima — ele funciona imediatamente sem chave!',
+      );
+    }
+
+    const data = (await res.json()) as {
+      error?: string;
+      examTitle?: string;
+      examEdition?: string;
+      year?: number;
+      summary?: string;
+      gabaritoNotes?: string;
+      questions?: Array<Omit<ExtractedQuestion, 'selected' | 'questionNumber'>>;
+    };
+
+    if (!res.ok) {
+      throw new Error(data.error || 'Falha ao extrair questões com IA.');
+    }
+
+    const items: ExtractedQuestion[] = (data.questions || []).map((q, idx) => ({
+      ...q,
+      questionNumber: idx + 1,
+      hasDetectedAnswer: true,
+      selected: true,
+    }));
+    if (items.length === 0) {
+      throw new Error('Nenhuma questão foi identificada neste material.');
+    }
+
+    setExtracted(items);
+    setSummaryText(data.summary || '');
+    setGabaritoNotes(data.gabaritoNotes || '');
+    if (data.examEdition) setExamEdition(data.examEdition);
+    if (data.year) setYear(data.year);
+    setMockTitle(data.examTitle || `Simulado — ${data.examEdition || examEdition}`);
+    setMockDuration(Math.max(15, Math.min(300, items.length * 4)));
+    setCommentedTitle(`${data.examEdition || examEdition} — Prova Comentada`);
+    setExpandedIdx(0);
+  };
+
+  const handleExtract = async () => {
+    setErrorMsg(null);
+    setInfoMsg(null);
     setExtracting(true);
     try {
-      const payload: Record<string, unknown> = {
-        examEdition: examEdition.trim(),
-        year,
-        maxQuestions,
-        generateComments,
-      };
-      if (inputMode === 'pdf' && selectedFile) {
-        payload.pdfBase64 = await fileToBase64(selectedFile);
-        payload.fileName = selectedFile.name;
+      if (engineMode === 'local') {
+        await handleExtractLocal();
       } else {
-        payload.rawText = rawText.trim();
-        payload.fileName = `${examEdition.trim() || 'prova-oab'}.txt`;
+        await handleExtractAi();
       }
-
-      const res = await authFetch('/api/admin/import-pdf', {
-        method: 'POST',
-        body: JSON.stringify(payload),
-      });
-
-      const contentType = res.headers.get('content-type') || '';
-      if (!contentType.includes('application/json')) {
-        throw new Error(
-          res.status === 413
-            ? 'Arquivo excedeu o limite de tamanho do servidor. Use a aba "Colar texto do PDF" ou envie menos páginas.'
-            : 'O servidor retornou uma resposta inesperada. Verifique se GEMINI_API_KEY está configurada.',
-        );
-      }
-
-      const data = (await res.json()) as {
-        error?: string;
-        examTitle?: string;
-        examEdition?: string;
-        year?: number;
-        summary?: string;
-        gabaritoNotes?: string;
-        questions?: Array<Omit<ExtractedQuestion, 'selected'>>;
-      };
-
-      if (!res.ok) {
-        throw new Error(data.error || 'Falha ao extrair questões do PDF.');
-      }
-
-      const items = (data.questions || []).map((q) => ({ ...q, selected: true }));
-      if (items.length === 0) {
-        throw new Error('Nenhuma questão de múltipla escolha foi identificada neste material.');
-      }
-
-      setExtracted(items);
-      setSummaryText(data.summary || '');
-      setGabaritoNotes(data.gabaritoNotes || '');
-      if (data.examEdition) setExamEdition(data.examEdition);
-      if (data.year) setYear(data.year);
-      setMockTitle(data.examTitle || `Simulado — ${data.examEdition || examEdition}`);
-      setMockDuration(Math.max(15, Math.min(300, items.length * 4)));
-      setCommentedTitle(`${data.examEdition || examEdition} — Prova Comentada`);
-      setExpandedIdx(0);
     } catch (err: unknown) {
-      setErrorMsg(err instanceof Error ? err.message : 'Erro ao processar PDF com IA.');
+      setErrorMsg(err instanceof Error ? err.message : 'Erro ao processar PDF.');
     } finally {
       setExtracting(false);
+      setExtractStatus('');
     }
   };
 
@@ -204,41 +326,39 @@ export const PdfQuestionImporter: React.FC<PdfQuestionImporterProps> = ({
     setErrorMsg(null);
     try {
       const batchPrefix = `q_pdf_${Date.now()}`;
-      const savedIds: string[] = [];
+      const questionPayloads: Array<Omit<Question, 'createdAt' | 'updatedAt'>> = toSave.map((q, i) => ({
+        id: `${batchPrefix}_${i + 1}`,
+        discipline: q.discipline,
+        subject: q.subject,
+        subsubject: '',
+        board: q.board || 'FGV',
+        examNumber: q.examNumber || examEdition,
+        year: q.year || year,
+        difficulty: q.difficulty,
+        questionType: 'Caso Concreto',
+        reviewStatus: 'revisada',
+        isFree,
+        isDemo: false,
+        published: true,
+        statement: q.statement,
+        alternatives: q.alternatives,
+        correctOption: q.correctOption,
+        explanation: q.explanation,
+        wrongAlternativesAnalysis: q.wrongAlternativesAnalysis || '',
+        legalBasis: q.legalBasis,
+        lawArticle: q.lawArticle,
+        jurisprudence: q.jurisprudence || '',
+        memoryTip: q.memoryTip || '',
+        originReference: q.originReference || `Importado via PDF (${examEdition})`,
+        version: 1,
+      }));
 
-      for (let i = 0; i < toSave.length; i++) {
-        const q = toSave[i];
-        setPublishProgress(`Salvando questão ${i + 1} de ${toSave.length} no banco...`);
-        const id = `${batchPrefix}_${i + 1}`;
-        await saveQuestion({
-          id,
-          discipline: q.discipline,
-          subject: q.subject,
-          subsubject: '',
-          board: q.board || 'FGV',
-          examNumber: q.examNumber || examEdition,
-          year: q.year || year,
-          difficulty: q.difficulty,
-          questionType: 'Caso Concreto',
-          reviewStatus: 'revisada',
-          isFree,
-          isDemo: false,
-          published: true,
-          statement: q.statement,
-          alternatives: q.alternatives,
-          correctOption: q.correctOption,
-          explanation: q.explanation,
-          wrongAlternativesAnalysis: q.wrongAlternativesAnalysis || '',
-          legalBasis: q.legalBasis,
-          lawArticle: q.lawArticle,
-          jurisprudence: q.jurisprudence || '',
-          memoryTip: q.memoryTip || '',
-          originReference: q.originReference || `Importado via PDF (${examEdition})`,
-          version: 1,
-        });
-        savedIds.push(id);
-      }
+      setPublishProgress(`Salvando ${questionPayloads.length} questões em lote no Firestore...`);
+      await saveQuestionsBatch(questionPayloads, (done, total) => {
+        setPublishProgress(`Gravadas ${done} de ${total} questões no banco...`);
+      });
 
+      const savedIds = questionPayloads.map((q) => q.id);
       const createdArtifacts: string[] = [`${savedIds.length} questão(ões) no Banco`];
 
       if (createMock && savedIds.length > 0) {
@@ -269,13 +389,15 @@ export const PdfQuestionImporter: React.FC<PdfQuestionImporterProps> = ({
           applicationDate: `${year}-01-01`,
           pdfUrl: 'https://oab.fgv.br',
           sourceAttribution: 'Conselho Federal da OAB / FGV Conhecimento (importado via PDF)',
-          licenseNote: 'Conteúdo estruturado e comentado no TREINO DA OAB para fins educacionais.',
+          licenseNote: 'Conteúdo estruturado no TREINO DA OAB para fins educacionais.',
           summary:
             summaryText ||
-            `${savedIds.length} questões extraídas e comentadas de ${examEdition} (${year}).`,
+            `${savedIds.length} questões extraídas de ${examEdition} (${year}).`,
           gabaritoNotes:
-            gabaritoNotes ||
-            toSave.map((q, idx) => `Q${idx + 1} (${q.discipline}): ${q.correctOption}`).join(' | '),
+            toSave
+              .map((q) => `Q${String(q.questionNumber).padStart(2, '0')}: ${q.correctOption}`)
+              .join(' · ')
+              .slice(0, 3900) || gabaritoNotes,
           published: true,
           version: 1,
         });
@@ -300,14 +422,14 @@ export const PdfQuestionImporter: React.FC<PdfQuestionImporterProps> = ({
       <div className="flex items-start justify-between gap-4">
         <div className="flex items-start gap-3">
           <div className="w-10 h-10 rounded-xl bg-[#0B1B3A] text-[#F5C443] flex items-center justify-center shrink-0">
-            <Sparkles className="w-5 h-5" />
+            <Cpu className="w-5 h-5" />
           </div>
           <div>
             <h3 className="text-base font-bold text-[#0B1B3A]">
-              Importador Inteligente de PDF → Questões, Simulados e Provas Comentadas
+              Importador de PDF → Questões, Simulados e Provas Comentadas
             </h3>
             <p className="text-xs text-slate-600 mt-0.5">
-              Envie um PDF de prova OAB/FGV (ou cole o texto) e a IA extrai enunciados, alternativas A–D, disciplina, gabarito, artigo de lei e comentários — já pronto para gerar o Simulado.
+              Lê PDFs oficiais da OAB/FGV (inclusive layout de 2 colunas com até 80 questões) <strong>direto no navegador, sem precisar de API ou chave de IA</strong> — e opcionalmente aceita enriquecimento por IA.
             </p>
           </div>
         </div>
@@ -321,48 +443,79 @@ export const PdfQuestionImporter: React.FC<PdfQuestionImporterProps> = ({
         </button>
       </div>
 
-      {/* Mode Switcher */}
-      <div className="inline-flex rounded-lg border border-slate-200 p-0.5 bg-slate-100 text-xs">
-        <button
-          type="button"
-          onClick={() => {
-            setInputMode('pdf');
-            setErrorMsg(null);
-          }}
-          className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-md font-semibold transition-colors cursor-pointer ${
-            inputMode === 'pdf' ? 'bg-[#0B1B3A] text-white' : 'text-slate-600 hover:text-[#0B1B3A]'
-          }`}
-        >
-          <Upload className="w-3.5 h-3.5" />
-          Enviar arquivo PDF
-        </button>
-        <button
-          type="button"
-          onClick={() => {
-            setInputMode('text');
-            setErrorMsg(null);
-          }}
-          className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-md font-semibold transition-colors cursor-pointer ${
-            inputMode === 'text' ? 'bg-[#0B1B3A] text-white' : 'text-slate-600 hover:text-[#0B1B3A]'
-          }`}
-        >
-          <FileText className="w-3.5 h-3.5" />
-          Colar texto do PDF (provas longas)
-        </button>
+      {/* Engine Switcher: Local (No API!) vs Optional AI */}
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-slate-50 border border-slate-200 p-3">
+        <div className="inline-flex rounded-lg border border-slate-200 p-0.5 bg-white text-xs">
+          <button
+            type="button"
+            onClick={() => {
+              setEngineMode('local');
+              setErrorMsg(null);
+            }}
+            className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-md font-bold transition-colors cursor-pointer ${
+              engineMode === 'local'
+                ? 'bg-emerald-700 text-white'
+                : 'text-slate-600 hover:text-[#0B1B3A]'
+            }`}
+          >
+            <Cpu className="w-3.5 h-3.5" />
+            Modo Local — Sem API (Gratuito · Até 80 questões)
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setEngineMode('ai');
+              setMaxQuestions((m) => Math.min(40, m));
+              setErrorMsg(null);
+            }}
+            className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-md font-semibold transition-colors cursor-pointer ${
+              engineMode === 'ai'
+                ? 'bg-[#0B1B3A] text-white'
+                : 'text-slate-600 hover:text-[#0B1B3A]'
+            }`}
+          >
+            <Sparkles className="w-3.5 h-3.5 text-[#F5C443]" />
+            Com IA (Opcional · Requer API)
+          </button>
+        </div>
+
+        <div className="inline-flex rounded-lg border border-slate-200 p-0.5 bg-white text-xs">
+          <button
+            type="button"
+            onClick={() => setInputMode('pdf')}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md font-semibold cursor-pointer ${
+              inputMode === 'pdf' ? 'bg-[#0B1B3A] text-white' : 'text-slate-600'
+            }`}
+          >
+            <Upload className="w-3.5 h-3.5" />
+            Arquivo PDF
+          </button>
+          <button
+            type="button"
+            onClick={() => setInputMode('text')}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md font-semibold cursor-pointer ${
+              inputMode === 'text' ? 'bg-[#0B1B3A] text-white' : 'text-slate-600'
+            }`}
+          >
+            <FileText className="w-3.5 h-3.5" />
+            Colar texto
+          </button>
+        </div>
       </div>
 
       {/* Input Area */}
       {inputMode === 'pdf' ? (
-        <div className="space-y-2">
-          <label className="flex flex-col items-center justify-center border-2 border-dashed border-slate-300 hover:border-[#0B1B3A] rounded-xl p-6 bg-white transition-colors cursor-pointer text-center">
-            <Upload className="w-7 h-7 text-[#0B1B3A] mb-2" />
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+          {/* Exam PDF */}
+          <label className="flex flex-col items-center justify-center border-2 border-dashed border-slate-300 hover:border-[#0B1B3A] rounded-xl p-5 bg-white transition-colors cursor-pointer text-center">
+            <Upload className="w-6 h-6 text-[#0B1B3A] mb-1.5" />
             <span className="text-sm font-semibold text-[#0B1B3A]">
-              {selectedFile ? selectedFile.name : 'Clique para selecionar um arquivo PDF da OAB'}
+              {selectedFile ? selectedFile.name : '1. Selecionar PDF da Prova OAB'}
             </span>
             <span className="text-xs text-slate-500 mt-1">
               {selectedFile
-                ? `${fileSizeMb.toFixed(2)} MB selecionado · Pronto para leitura com IA`
-                : 'Aceita provas oficiais FGV, cadernos de questões ou apostilas em PDF (até 3,2 MB na Vercel / 10 MB no servidor)'}
+                ? `${fileSizeMb.toFixed(2)} MB · Leitura ${engineMode === 'local' ? '100% local (sem limite)' : 'via IA'}`
+                : 'Caderno oficial FGV (1 ou 2 colunas), simulados ou apostilas em PDF'}
             </span>
             <input
               type="file"
@@ -371,30 +524,69 @@ export const PdfQuestionImporter: React.FC<PdfQuestionImporterProps> = ({
               onChange={(e) => handleFileChange(e.target.files?.[0] || null)}
             />
           </label>
-          {selectedFile && fileSizeMb > 3.2 && (
-            <div className="rounded-lg bg-amber-50 border border-amber-200 px-3.5 py-2 text-xs text-amber-900 flex items-center gap-2">
-              <AlertTriangle className="w-4 h-4 shrink-0 text-amber-600" />
-              <span>
-                Este PDF tem {fileSizeMb.toFixed(1)} MB. Na Vercel, uploads acima de 3,2 MB podem falhar — se precisar, copie o texto do PDF e use a aba <strong>Colar texto do PDF</strong>.
+
+          {/* Optional Gabarito PDF / Text */}
+          <div className="rounded-xl border border-slate-200 bg-white p-4 space-y-2.5 flex flex-col justify-between">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-bold text-[#0B1B3A] flex items-center gap-1.5">
+                <KeyRound className="w-3.5 h-3.5 text-[#D4A017]" />
+                2. Gabarito (Opcional — PDF ou Texto)
               </span>
+              <label className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-slate-200 text-[11px] font-semibold text-[#0B1B3A] hover:bg-slate-50 cursor-pointer">
+                <FileCheck2 className="w-3.5 h-3.5 text-emerald-700" />
+                {gabaritoFile ? gabaritoFile.name.slice(0, 18) : 'Enviar PDF do Gabarito'}
+                <input
+                  type="file"
+                  accept="application/pdf,.pdf"
+                  className="hidden"
+                  onChange={(e) => void handleGabaritoFileChange(e.target.files?.[0] || null)}
+                />
+              </label>
             </div>
-          )}
+            <textarea
+              rows={3}
+              value={gabaritoText}
+              onChange={(e) => setGabaritoText(e.target.value)}
+              placeholder="Cole o gabarito aqui (ex.: 1-A 2-C 3-D 4-B... ou copie a tabela do gabarito FGV). Se o PDF já tiver gabarito no final, ele é lido automaticamente."
+              className="w-full rounded-lg border border-slate-200 bg-slate-50 p-2 text-xs font-mono focus:outline-none focus:bg-white focus:border-[#0B1B3A]"
+            />
+            {extracted.length > 0 && gabaritoText.trim().length > 0 && (
+              <button
+                type="button"
+                onClick={() => applyGabaritoMap(parseGabaritoText(gabaritoText))}
+                className="self-end px-3 py-1.5 rounded-md bg-emerald-700 text-white text-[11px] font-semibold hover:bg-emerald-800 cursor-pointer"
+              >
+                Aplicar Gabarito nas {extracted.length} questões abaixo
+              </button>
+            )}
+          </div>
         </div>
       ) : (
-        <div className="space-y-1.5">
-          <label className="block text-xs font-semibold text-slate-700">
-            Cole abaixo o texto copiado do PDF (enunciados, alternativas A-D e gabarito se houver)
-          </label>
-          <textarea
-            rows={7}
-            value={rawText}
-            onChange={(e) => setRawText(e.target.value)}
-            placeholder="Ex.: QUESTÃO 01 — João, advogado regularmente inscrito na OAB... A) ... B) ... C) ... D) ..."
-            className="w-full rounded-lg border border-slate-200 bg-white p-3 text-xs font-mono focus:outline-none focus:border-[#0B1B3A]"
-          />
-          <p className="text-[11px] text-slate-500">
-            Ideal para provas completas de 80 questões: cole blocos de 15 a 30 questões por vez para máxima precisão jurídica.
-          </p>
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-3">
+          <div className="lg:col-span-2 space-y-1.5">
+            <label className="block text-xs font-semibold text-slate-700">
+              Cole abaixo o texto da prova (enunciados e alternativas A–D)
+            </label>
+            <textarea
+              rows={7}
+              value={rawText}
+              onChange={(e) => setRawText(e.target.value)}
+              placeholder="QUESTÃO 01 — João, advogado regularmente inscrito na OAB... A) ... B) ... C) ... D) ..."
+              className="w-full rounded-lg border border-slate-200 bg-white p-3 text-xs font-mono focus:outline-none focus:border-[#0B1B3A]"
+            />
+          </div>
+          <div className="space-y-1.5">
+            <label className="block text-xs font-semibold text-slate-700">
+              Gabarito opcional (ex.: 1-A 2-C 3-B...)
+            </label>
+            <textarea
+              rows={7}
+              value={gabaritoText}
+              onChange={(e) => setGabaritoText(e.target.value)}
+              placeholder="1-A 2-B 3-C 4-D..."
+              className="w-full rounded-lg border border-slate-200 bg-white p-3 text-xs font-mono focus:outline-none focus:border-[#0B1B3A]"
+            />
+          </div>
         </div>
       )}
 
@@ -406,7 +598,7 @@ export const PdfQuestionImporter: React.FC<PdfQuestionImporterProps> = ({
             type="text"
             value={examEdition}
             onChange={(e) => setExamEdition(e.target.value)}
-            placeholder="Ex.: 42º Exame OAB"
+            placeholder="Ex.: 47º Exame OAB"
             className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm"
           />
         </div>
@@ -422,27 +614,28 @@ export const PdfQuestionImporter: React.FC<PdfQuestionImporterProps> = ({
           />
         </div>
         <div>
-          <label className="block text-xs font-semibold text-slate-700 mb-1">Questões por lote</label>
+          <label className="block text-xs font-semibold text-slate-700 mb-1">Limite de questões</label>
           <select
             value={maxQuestions}
             onChange={(e) => setMaxQuestions(Number(e.target.value))}
             className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm"
           >
-            <option value={10}>Até 10 questões</option>
-            <option value={20}>Até 20 questões (Recomendado)</option>
-            <option value={30}>Até 30 questões</option>
+            <option value={20}>Até 20 questões</option>
             <option value={40}>Até 40 questões</option>
+            {engineMode === 'local' && <option value={80}>Prova completa (até 80 questões)</option>}
           </select>
         </div>
         <div className="flex flex-col justify-end gap-2 pb-1 text-xs font-medium text-slate-700">
-          <label className="inline-flex items-center gap-2 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={generateComments}
-              onChange={(e) => setGenerateComments(e.target.checked)}
-            />
-            Gerar comentários e artigos com IA
-          </label>
+          {engineMode === 'ai' && (
+            <label className="inline-flex items-center gap-2 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={generateComments}
+                onChange={(e) => setGenerateComments(e.target.checked)}
+              />
+              Gerar comentários detalhados (IA)
+            </label>
+          )}
           <label className="inline-flex items-center gap-2 cursor-pointer">
             <input
               type="checkbox"
@@ -454,16 +647,27 @@ export const PdfQuestionImporter: React.FC<PdfQuestionImporterProps> = ({
         </div>
       </div>
 
+      {infoMsg && (
+        <div className="rounded-lg bg-emerald-50 border border-emerald-200 px-4 py-2.5 text-xs text-emerald-900 flex items-center gap-2">
+          <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-700" />
+          <span>{infoMsg}</span>
+        </div>
+      )}
+
       {errorMsg && (
-        <div className="rounded-lg bg-red-50 border border-red-200 px-4 py-3 text-xs text-red-900">
-          {errorMsg}
+        <div className="rounded-lg bg-red-50 border border-red-200 px-4 py-3 text-xs text-red-900 flex items-start gap-2">
+          <AlertTriangle className="w-4 h-4 shrink-0 text-red-600 mt-0.5" />
+          <span>{errorMsg}</span>
         </div>
       )}
 
       {/* Step 1 CTA */}
       <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
         <span className="text-xs text-slate-500">
-          Após extrair, você revisa todas as questões antes de salvar no banco.
+          {extractStatus ||
+            (engineMode === 'local'
+              ? 'Processamento 100% no seu navegador: funciona sem API, sem custo e sem limite de tamanho.'
+              : 'Requer variável GEMINI_API_KEY configurada no servidor.')}
         </span>
         <button
           type="button"
@@ -474,12 +678,17 @@ export const PdfQuestionImporter: React.FC<PdfQuestionImporterProps> = ({
           {extracting ? (
             <>
               <Loader2 className="w-4 h-4 animate-spin text-[#F5C443]" />
-              Lendo PDF e estruturando questões...
+              {extractStatus || 'Extraindo questões...'}
+            </>
+          ) : engineMode === 'local' ? (
+            <>
+              <Cpu className="w-4 h-4 text-[#F5C443]" />
+              Extrair Questões do PDF (Sem API)
             </>
           ) : (
             <>
               <Sparkles className="w-4 h-4 text-[#F5C443]" />
-              Extrair e Estruturar com IA
+              Extrair e Comentar com IA
             </>
           )}
         </button>
@@ -494,7 +703,7 @@ export const PdfQuestionImporter: React.FC<PdfQuestionImporterProps> = ({
                 Pré-visualização ({selectedCount} de {extracted.length} selecionadas)
               </h4>
               <p className="text-xs text-slate-500">
-                Revise disciplina e gabarito ou expanda qualquer questão antes de publicar.
+                Confira ou ajuste disciplina e gabarito de qualquer questão antes de publicar no banco e gerar o simulado.
               </p>
             </div>
             <div className="flex items-center gap-2 text-xs">
@@ -521,7 +730,7 @@ export const PdfQuestionImporter: React.FC<PdfQuestionImporterProps> = ({
               const isOpen = expandedIdx === idx;
               return (
                 <div
-                  key={idx}
+                  key={`${q.questionNumber}_${idx}`}
                   className={`rounded-lg border p-3.5 transition-colors ${
                     q.selected ? 'bg-white border-slate-200' : 'bg-slate-50 border-slate-200/70 opacity-65'
                   }`}
@@ -539,7 +748,7 @@ export const PdfQuestionImporter: React.FC<PdfQuestionImporterProps> = ({
                         }}
                       />
                       <span className="font-mono text-xs font-bold text-[#0B1B3A] shrink-0">
-                        Q{idx + 1}
+                        Q{String(q.questionNumber).padStart(2, '0')}
                       </span>
                       <select
                         value={q.discipline}
@@ -568,10 +777,16 @@ export const PdfQuestionImporter: React.FC<PdfQuestionImporterProps> = ({
                           onChange={(e) => {
                             const val = e.target.value as 'A' | 'B' | 'C' | 'D';
                             setExtracted((prev) =>
-                              prev.map((item, i) => (i === idx ? { ...item, correctOption: val } : item)),
+                              prev.map((item, i) =>
+                                i === idx ? { ...item, correctOption: val, hasDetectedAnswer: true } : item,
+                              ),
                             );
                           }}
-                          className="rounded border border-emerald-300 bg-emerald-50 px-1.5 py-0.5 text-xs font-bold text-emerald-900"
+                          className={`rounded border px-1.5 py-0.5 text-xs font-bold ${
+                            q.hasDetectedAnswer
+                              ? 'border-emerald-300 bg-emerald-50 text-emerald-900'
+                              : 'border-amber-300 bg-amber-50 text-amber-900'
+                          }`}
                         >
                           <option value="A">A</option>
                           <option value="B">B</option>
@@ -616,11 +831,6 @@ export const PdfQuestionImporter: React.FC<PdfQuestionImporterProps> = ({
                         <p>
                           <strong>Comentário:</strong> {q.explanation}
                         </p>
-                        {q.memoryTip && (
-                          <p>
-                            <strong>Dica de prova:</strong> {q.memoryTip}
-                          </p>
-                        )}
                       </div>
                     </div>
                   )}
@@ -652,11 +862,11 @@ export const PdfQuestionImporter: React.FC<PdfQuestionImporterProps> = ({
                   <input
                     type="number"
                     min={10}
-                    max={300}
+                    max={360}
                     value={mockDuration}
                     onChange={(e) => setMockDuration(Number(e.target.value))}
                     placeholder="Min"
-                    title="Duração em minutos"
+                    title="Duração em minutos (ex.: 300 = 5h)"
                     className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs tabular-nums"
                   />
                 </div>

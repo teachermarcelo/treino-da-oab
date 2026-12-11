@@ -100,6 +100,7 @@ interface OabContextValue {
   refreshAdminData: () => Promise<void>;
   seedInitialFirestoreCatalog: () => Promise<number>;
   saveQuestion: (q: Omit<Question, 'createdAt' | 'updatedAt'>) => Promise<void>;
+  saveQuestionsBatch: (items: Array<Omit<Question, 'createdAt' | 'updatedAt'>>, onProgress?: (done: number, total: number) => void) => Promise<void>;
   deleteQuestion: (id: string) => Promise<void>;
   saveMockExam: (m: Omit<MockExam, 'createdAt' | 'updatedAt'>) => Promise<void>;
   deleteMockExam: (id: string) => Promise<void>;
@@ -1119,6 +1120,62 @@ export const OabDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
     [isAdmin, loadCatalogs, writeAuditLog],
   );
 
+  const saveQuestionsBatch = useCallback(
+    async (
+      items: Array<Omit<Question, 'createdAt' | 'updatedAt'>>,
+      onProgress?: (done: number, total: number) => void,
+    ) => {
+      if (!isAdmin || items.length === 0) return;
+      const CHUNK_SIZE = 25;
+      let done = 0;
+      for (let i = 0; i < items.length; i += CHUNK_SIZE) {
+        const chunk = items.slice(i, i + CHUNK_SIZE);
+        const batch = writeBatch(db);
+        for (const q of chunk) {
+          const ref = doc(db, 'questions', q.id);
+          batch.set(ref, {
+            discipline: q.discipline.slice(0, 80),
+            subject: q.subject.slice(0, 140),
+            subsubject: (q.subsubject || '').slice(0, 140),
+            board: q.board.slice(0, 40),
+            examNumber: (q.examNumber || '').slice(0, 40),
+            year: Number(q.year),
+            difficulty: q.difficulty,
+            questionType: (q.questionType || 'Caso Concreto').slice(0, 60),
+            reviewStatus: q.reviewStatus || 'revisada',
+            isFree: Boolean(q.isFree),
+            isDemo: Boolean(q.isDemo),
+            published: Boolean(q.published),
+            statement: q.statement.slice(0, 4000),
+            alternatives: q.alternatives,
+            correctOption: q.correctOption,
+            explanation: q.explanation.slice(0, 4000),
+            wrongAlternativesAnalysis: (q.wrongAlternativesAnalysis || '').slice(0, 3000),
+            legalBasis: q.legalBasis.slice(0, 1000),
+            lawArticle: q.lawArticle.slice(0, 300),
+            jurisprudence: (q.jurisprudence || '').slice(0, 1000),
+            memoryTip: (q.memoryTip || '').slice(0, 800),
+            originReference: (q.originReference || '').slice(0, 200),
+            version: 1,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        }
+        await batch.commit();
+        done += chunk.length;
+        onProgress?.(done, items.length);
+      }
+      await writeAuditLog(
+        'BATCH_IMPORT_QUESTIONS',
+        'questions',
+        `batch_${Date.now()}`,
+        `Importação em lote de ${items.length} questões (${items[0]?.examNumber || 'PDF OAB'}).`,
+      );
+      await loadCatalogs(true, true);
+    },
+    [isAdmin, loadCatalogs, writeAuditLog],
+  );
+
   const deleteQuestion = useCallback(
     async (id: string) => {
       if (!isAdmin) return;
@@ -1353,6 +1410,7 @@ export const OabDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
         refreshAdminData,
         seedInitialFirestoreCatalog,
         saveQuestion,
+        saveQuestionsBatch,
         deleteQuestion,
         saveMockExam,
         deleteMockExam,

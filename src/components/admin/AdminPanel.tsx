@@ -11,6 +11,8 @@ import {
   Eye,
   FileCode,
   FileText,
+  KeyRound,
+  Lock,
   Newspaper,
   Plus,
   RefreshCw,
@@ -45,6 +47,7 @@ import type {
 import { SafeRichText } from '../SafeRichText';
 import { PdfQuestionImporter } from './PdfQuestionImporter';
 import { CalendarTextImporter } from './CalendarTextImporter';
+import { AdminPasswordGate } from './AdminPasswordGate';
 import { formatBrDate } from '../../utils/oabCalendarParser';
 
 const ADMIN_TABS: Array<{ id: AdminTab; label: string; icon: React.ComponentType<{ className?: string }> }> = [
@@ -172,7 +175,15 @@ const EMPTY_CALENDAR: Omit<OabCalendarEdition, 'updatedAt'> = {
   isFeatured: false,
 };
 
-export const AdminPanel: React.FC = () => {
+interface AdminPanelInnerProps {
+  onOpenResetModal: () => void;
+  onLockPanel: () => void;
+}
+
+const AdminPanelInner: React.FC<AdminPanelInnerProps> = ({
+  onOpenResetModal,
+  onLockPanel,
+}) => {
   const {
     allUsers,
     allSubscriptions,
@@ -185,6 +196,7 @@ export const AdminPanel: React.FC = () => {
     refreshAdminData,
     seedInitialFirestoreCatalog,
     saveQuestion,
+    saveQuestionsBatch,
     deleteQuestion,
     saveMockExam,
     deleteMockExam,
@@ -512,6 +524,23 @@ export const AdminPanel: React.FC = () => {
           </button>
           <button
             type="button"
+            onClick={onOpenResetModal}
+            className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-white/10 hover:bg-white/15 text-xs font-semibold text-white transition-colors cursor-pointer"
+          >
+            <KeyRound className="w-3.5 h-3.5 text-[#EAB308]" />
+            Redefinir Senha
+          </button>
+          <button
+            type="button"
+            onClick={onLockPanel}
+            className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-white/10 hover:bg-white/15 text-xs font-semibold text-white transition-colors cursor-pointer"
+            title="Bloquear Painel Administrativo"
+          >
+            <Lock className="w-3.5 h-3.5" />
+            Bloquear
+          </button>
+          <button
+            type="button"
             disabled={busy}
             onClick={() => void handleSeedCatalog()}
             className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-[#EAB308] hover:bg-[#FACC15] text-xs font-semibold text-[#0B1B3A] transition-colors cursor-pointer disabled:opacity-50"
@@ -764,7 +793,7 @@ export const AdminPanel: React.FC = () => {
               <div>
                 <h2 className="text-base font-semibold text-[#0B1B3A]">Gerenciador de Banco de Questões</h2>
                 <p className="text-xs text-slate-500">
-                  Importe PDFs de provas com IA (gerando questões, simulados e provas comentadas), cadastre manualmente ou use JSON.
+                  Importe PDFs de provas gratuitamente no navegador (sem API de IA), crie simulados e provas comentadas, cadastre manualmente ou use JSON.
                 </p>
               </div>
               <div className="flex flex-wrap gap-2">
@@ -778,7 +807,7 @@ export const AdminPanel: React.FC = () => {
                   className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#EAB308] text-xs font-bold text-[#0B1B3A] hover:bg-[#FACC15] cursor-pointer shadow-xs"
                 >
                   <Sparkles className="w-3.5 h-3.5" />
-                  Importar PDF (IA)
+                  Importar PDF (Sem API / IA)
                 </button>
                 <button
                   type="button"
@@ -812,7 +841,7 @@ export const AdminPanel: React.FC = () => {
               <PdfQuestionImporter
                 onClose={() => setShowPdfImport(false)}
                 onSuccess={(msg) => showToast('ok', msg)}
-                saveQuestion={saveQuestion}
+                saveQuestionsBatch={saveQuestionsBatch}
                 saveMockExam={saveMockExam}
                 saveCommentedExam={saveCommentedExam}
               />
@@ -2081,5 +2110,18 @@ export const AdminPanel: React.FC = () => {
         </div>
       )}
     </div>
+  );
+};
+
+export const AdminPanel: React.FC = () => {
+  return (
+    <AdminPasswordGate>
+      {({ onOpenResetModal, onLockPanel }) => (
+        <AdminPanelInner
+          onOpenResetModal={onOpenResetModal}
+          onLockPanel={onLockPanel}
+        />
+      )}
+    </AdminPasswordGate>
   );
 };
