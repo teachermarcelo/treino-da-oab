@@ -30,8 +30,23 @@ export interface LocalPdfParseResult {
   detectedAnswersCount: number;
   detectedBlocksCount: number;
   skippedQuestionNumbers: number[];
+  duplicateInFileCount: number;
   questions: ParsedLocalQuestion[];
   rawTextPreview: string;
+}
+
+/**
+ * Normalizes a question statement into a deterministic fingerprint for duplicate detection
+ * across PDFs and the Firestore question bank (accent-, case-, punctuation-, and whitespace-insensitive).
+ */
+export function normalizeQuestionFingerprint(statement: string): string {
+  return statement
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim()
+    .slice(0, 180);
 }
 
 interface PositionedTextItem {
@@ -102,6 +117,10 @@ export async function extractTextFromPdfFile(
 
   for (let pageNum = 1; pageNum <= pdf.numPages; pageNum++) {
     onProgress?.(pageNum, pdf.numPages);
+    // Yield periodically on very large PDFs (100+ pages) so browser UI stays responsive
+    if (pageNum % 15 === 0) {
+      await new Promise((r) => setTimeout(r, 0));
+    }
     const page = await pdf.getPage(pageNum);
     const viewport = page.getViewport({ scale: 1 });
     const textContent = await page.getTextContent();
@@ -190,7 +209,7 @@ export function parseGabaritoText(rawText: string): Map<number, 'A' | 'B' | 'C' 
     // Ensure line i is mostly numbers (question numbers) and line i+1 is mostly answer letters
     const rowTokens = lines[i].split(/[\s,;|]+/).filter(Boolean);
     const nextTokens = lines[i + 1].split(/[\s,;|]+/).filter(Boolean);
-    const nums = rowTokens.filter((t) => /^\d{1,2}$/.test(t));
+    const nums = rowTokens.filter((t) => /^\d{1,5}$/.test(t));
     const letters = nextTokens.filter((t) => /^([ABCD\*]|ANULADA)$/i.test(t));
     if (
       nums.length >= 2 &&
@@ -203,7 +222,7 @@ export function parseGabaritoText(rawText: string): Map<number, 'A' | 'B' | 'C' 
       for (let j = 0; j < count; j++) {
         const n = Number(nums[j]);
         const ch = letters[j].toUpperCase();
-        if (n >= 1 && n <= 100 && (ch === 'A' || ch === 'B' || ch === 'C' || ch === 'D')) {
+        if (n >= 1 && n <= 99999 && (ch === 'A' || ch === 'B' || ch === 'C' || ch === 'D')) {
           map.set(n, ch);
         }
       }
@@ -212,19 +231,19 @@ export function parseGabaritoText(rawText: string): Map<number, 'A' | 'B' | 'C' 
   }
   if (map.size >= 2) return map;
 
-  // Strategy 2: Explicit single-line pairs like "1-A", "01. B", "1) C", "Questão 1: D", "Q01 - A", "1 A"
-  const pairRegex = /(?:quest[ãa]o[ \t]*|q[ \t]*)?\b(\d{1,2})[ \t]*(?:[-–—.):]|[ \t])[ \t]*\(?([ABCD])\)?(?=[ \t]|$|[,;|/\n])/gi;
+  // Strategy 2: Explicit single-line pairs like "1-A", "01. B", "125) C", "Questão 340: D", "Q01 - A", "1 A"
+  const pairRegex = /(?:quest[ãa]o[ \t]*|q[ \t]*)?\b(\d{1,5})[ \t]*(?:[-–—.):]|[ \t])[ \t]*\(?([ABCD])\)?(?=[ \t]|$|[,;|/\n])/gi;
   let match: RegExpExecArray | null;
   while ((match = pairRegex.exec(text)) !== null) {
     const num = Number(match[1]);
     const letter = match[2].toUpperCase() as 'A' | 'B' | 'C' | 'D';
-    if (num >= 1 && num <= 100 && !map.has(num)) {
+    if (num >= 1 && num <= 99999 && !map.has(num)) {
       map.set(num, letter);
     }
   }
   if (map.size >= 1) return map;
 
-  // Strategy 3: Pure sequence of single letters (e.g. "A B C D A C B...")
+  // Strategy 3: Pure sequence of single letters of unlimited length (e.g. "A B C D A C B...")
   const onlyLetters = text
     .toUpperCase()
     .replace(/[^A-D\s,;|\-]/g, ' ')
@@ -232,7 +251,7 @@ export function parseGabaritoText(rawText: string): Map<number, 'A' | 'B' | 'C' 
     .filter((tok): tok is 'A' | 'B' | 'C' | 'D' => tok === 'A' || tok === 'B' || tok === 'C' || tok === 'D');
 
   if (onlyLetters.length >= 2) {
-    onlyLetters.slice(0, 100).forEach((letter, idx) => {
+    onlyLetters.forEach((letter, idx) => {
       map.set(idx + 1, letter);
     });
   }
@@ -852,7 +871,9 @@ export function parseOabQuestionsFromText(
   const detectedEdition =
     options.examEdition?.trim() || (editionMatch ? `${editionMatch[1]}º Exame OAB` : 'Exame OAB');
   const detectedYear = options.year || (yearMatch ? Number(yearMatch[1]) : new Date().getFullYear());
-  const safeMax = Math.max(1, Math.min(80, options.maxQuestions || 80));
+  // 0 or undefined means UNLIMITED (extract every single question in the PDF)
+  const safeMax =
+    options.maxQuestions && options.maxQuestions > 0 ? options.maxQuestions : Number.POSITIVE_INFINITY;
 
   // Separate optional trailing GABARITO section if present inside the same PDF
   let bodyText = cleaned;
@@ -884,28 +905,30 @@ export function parseOabQuestionsFromText(
     return out;
   };
 
-  // Strategy A: Explicit "QUESTÃO N" / "Q. N" headers
-  const explicitRegex = /(?:^|\n)[ \t]*(?:QUEST[ÃA]O|Q\.?)[ \t]*0?(\d{1,2})\b[ \t]*[:.\-–—)]*[ \t]*/gi;
+  // Strategy A: Explicit "QUESTÃO N" / "Q. N" headers (unlimited digits: 1..99999)
+  const explicitRegex = /(?:^|\n)[ \t]*(?:QUEST[ÃA]O|Q\.?)[ \t]*0*(\d{1,5})\b[ \t]*[:.\-–—)]*[ \t]*/gi;
   const explicitMatches: Array<{ num: number; start: number; contentStart: number }> = [];
   let m: RegExpExecArray | null;
   while ((m = explicitRegex.exec(bodyText)) !== null) {
     const num = Number(m[1]);
-    if (num >= 1 && num <= 100) {
+    if (num >= 1 && num <= 99999) {
       explicitMatches.push({ num, start: m.index, contentStart: m.index + m[0].length });
     }
   }
   const explicitBlocks = buildBlocksFromMatches(explicitMatches);
 
-  // Strategy B: Official FGV standalone question number lines ("1\nO advogado...") OR numbered lines ("1. ...", "01) ...")
+  // Strategy B: Official FGV standalone question number lines ("1\nO advogado...") OR numbered lines ("1. ...", "01) ...", "125. ...")
   const numberedRegex =
-    /(?:^|\n)[ \t]*0?(\d{1,2})(?:[ \t]*[.)\-–—][ \t]+|[ \t]*\n[ \t]*)(?=[A-ZÁÀÂÃÉÈÊÍÏÓÔÕÖÚÇ"“])/g;
+    /(?:^|\n)[ \t]*0*(\d{1,5})(?:[ \t]*[.)\-–—][ \t]+|[ \t]*\n[ \t]*)(?=[A-ZÁÀÂÃÉÈÊÍÏÓÔÕÖÚÇ"“])/g;
   const numMatches: Array<{ num: number; start: number; contentStart: number }> = [];
   while ((m = numberedRegex.exec(bodyText)) !== null) {
     const num = Number(m[1]);
-    if (num >= 1 && num <= 100) {
+    if (num >= 1 && num <= 99999) {
       const prev = numMatches[numMatches.length - 1];
-      // Keep sequential question numbering (filters out stray page numbers like "14" right after Q2)
-      if (!prev || num === prev.num + 1 || (num > prev.num && num - prev.num <= 5)) {
+      // Allow sequential numbering (1..N) AND clean restart back to 1 for combined multi-exam PDFs
+      const isSequential = !prev || num === prev.num + 1 || (num > prev.num && num - prev.num <= 5);
+      const isNewExamRestart = Boolean(prev && prev.num >= 5 && num === 1);
+      if (isSequential || isNewExamRestart) {
         numMatches.push({ num, start: m.index, contentStart: m.index + m[0].length });
       }
     }
@@ -929,9 +952,13 @@ export function parseOabQuestionsFromText(
 
   const isFullExam = blocks.length >= 30;
   const parsedQuestions: ParsedLocalQuestion[] = [];
+  const seenFingerprints = new Set<string>();
   const seenNumbers = new Set<number>();
   const skippedQuestionNumbers: number[] = [];
+  let hasRestartedNumbering = false;
+  let lastAcceptedNum = 0;
   let detectedAnswersCount = 0;
+  let duplicateInFileCount = 0;
 
   for (const blk of blocks) {
     if (parsedQuestions.length >= safeMax) break;
@@ -940,18 +967,34 @@ export function parseOabQuestionsFromText(
       if (!seenNumbers.has(blk.num)) skippedQuestionNumbers.push(blk.num);
       continue;
     }
-    if (seenNumbers.has(blk.num)) continue;
-    seenNumbers.add(blk.num);
+
+    // Deduplicate by normalized statement fingerprint so multi-exam PDFs (multiple Q1..Q80) keep ALL distinct questions
+    const fingerprint = normalizeQuestionFingerprint(ext.statement);
+    if (seenFingerprints.has(fingerprint)) {
+      duplicateInFileCount++;
+      continue;
+    }
+    seenFingerprints.add(fingerprint);
+
+    if (lastAcceptedNum >= 5 && blk.num <= lastAcceptedNum) {
+      hasRestartedNumbering = true;
+    }
+    lastAcceptedNum = blk.num;
+
+    const sequentialNumber = hasRestartedNumbering ? parsedQuestions.length + 1 : blk.num;
+    seenNumbers.add(sequentialNumber);
 
     const fullText = `${ext.statement} ${ext.alternatives.map((a) => a.text).join(' ')}`;
-    const discipline = classifyDiscipline(fullText, blk.num, isFullExam);
+    // Tie-breaker order uses 1..80 modulo position when full official exam(s) are parsed
+    const orderSlot = blk.num >= 1 && blk.num <= 80 ? blk.num : ((blk.num - 1) % 80) + 1;
+    const discipline = classifyDiscipline(fullText, orderSlot, isFullExam);
     const subject = inferSubject(ext.statement, discipline);
     const { legalBasis, lawArticle } = extractLegalRefs(
       `${fullText} ${ext.inlineComment || ''}`,
       discipline,
     );
 
-    const gabaritoFromKey = gabaritoMap.get(blk.num);
+    const gabaritoFromKey = gabaritoMap.get(sequentialNumber) || gabaritoMap.get(blk.num);
     const resolvedCorrect = ext.inlineAnswer || gabaritoFromKey;
     if (resolvedCorrect) detectedAnswersCount++;
 
@@ -963,7 +1006,7 @@ export function parseOabQuestionsFromText(
       : `Questão extraída de ${detectedEdition} (${detectedYear}). Selecione ou aplique o gabarito oficial para completar o comentário.`;
 
     parsedQuestions.push({
-      questionNumber: blk.num,
+      questionNumber: sequentialNumber,
       discipline,
       subject: subject.slice(0, 140),
       board: 'FGV',
@@ -980,17 +1023,17 @@ export function parseOabQuestionsFromText(
       lawArticle,
       jurisprudence: '',
       memoryTip: '',
-      originReference: `${detectedEdition} · Q${blk.num}${options.fileName ? ` (${options.fileName})` : ''}`.slice(
+      originReference: `${detectedEdition} · Q${sequentialNumber}${options.fileName ? ` (${options.fileName})` : ''}`.slice(
         0,
         190,
       ),
     });
   }
 
-  // Also detect any numeric gaps inside 1..maxNumber (e.g. if Q14 was missed between Q1..Q80)
-  if (parsedQuestions.length >= 5) {
+  // Detect any numeric gaps inside single monotonic exam (e.g. if Q14 was missed between Q1..Q80)
+  if (!hasRestartedNumbering && parsedQuestions.length >= 5) {
     const highestNum = parsedQuestions.reduce((mx, q) => Math.max(mx, q.questionNumber), 0);
-    const upperBound = Math.min(highestNum, safeMax);
+    const upperBound = Number.isFinite(safeMax) ? Math.min(highestNum, safeMax) : highestNum;
     for (let n = 1; n <= upperBound; n++) {
       if (!seenNumbers.has(n) && !skippedQuestionNumbers.includes(n)) {
         skippedQuestionNumbers.push(n);
@@ -1015,6 +1058,7 @@ export function parseOabQuestionsFromText(
     detectedAnswersCount,
     detectedBlocksCount: Math.max(blocks.length, parsedQuestions.length + skippedQuestionNumbers.length),
     skippedQuestionNumbers,
+    duplicateInFileCount,
     questions: parsedQuestions,
     rawTextPreview: cleaned.slice(0, 4000),
   };

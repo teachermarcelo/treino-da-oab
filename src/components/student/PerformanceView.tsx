@@ -1,5 +1,5 @@
 import React, { useMemo } from 'react';
-import { Award, BarChart3, CheckCircle2, Lock } from 'lucide-react';
+import { Award, BarChart3, CheckCircle2, ChevronRight, Lock } from 'lucide-react';
 import {
   Bar,
   BarChart,
@@ -14,9 +14,13 @@ import { GAMIFICATION_ACHIEVEMENTS, OAB_DISCIPLINES } from '../../data/oabSeedDa
 
 interface PerformanceViewProps {
   onOpenUpgrade: () => void;
+  onSelectDiscipline: (discipline: string) => void;
 }
 
-export const PerformanceView: React.FC<PerformanceViewProps> = ({ onOpenUpgrade }) => {
+export const PerformanceView: React.FC<PerformanceViewProps> = ({
+  onOpenUpgrade,
+  onSelectDiscipline,
+}) => {
   const { answers, mockAttempts, profile, isPremiumActive } = useOabData();
 
   const disciplineRows = useMemo(() => {
@@ -92,18 +96,33 @@ export const PerformanceView: React.FC<PerformanceViewProps> = ({ onOpenUpgrade 
                 <XAxis dataKey="shortName" tick={{ fontSize: 11 }} />
                 <YAxis domain={[0, 100]} tick={{ fontSize: 11 }} />
                 <Tooltip />
-                <Bar dataKey="pct" name="Aproveitamento (%)" fill="#0B1B3A" radius={[4, 4, 0, 0]} />
+                <Bar
+                  dataKey="pct"
+                  name="Aproveitamento (%)"
+                  fill="#0B1B3A"
+                  radius={[4, 4, 0, 0]}
+                  className="cursor-pointer"
+                  onClick={(entry) => {
+                    const disc = (entry as { discipline?: string })?.discipline;
+                    if (disc) onSelectDiscipline(disc);
+                  }}
+                />
               </BarChart>
             </ResponsiveContainer>
           </div>
         )}
       </div>
 
-      {/* Full 20-Discipline Matrix Table */}
+      {/* Full 20-Discipline Matrix Table (Clickable) */}
       <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-        <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between">
-          <h3 className="text-base font-semibold text-[#0B1B3A]">Matriz Completa das 20 Disciplinas da 1ª Fase</h3>
-          <span className="text-xs text-slate-500 font-mono">Total do edital: 80 questões</span>
+        <div className="px-6 py-4 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div>
+            <h3 className="text-base font-semibold text-[#0B1B3A]">Matriz Completa das 20 Disciplinas da 1ª Fase</h3>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Clique em qualquer disciplina para abrir imediatamente o Banco de Questões filtrado nessa matéria.
+            </p>
+          </div>
+          <span className="text-xs text-slate-500 font-mono shrink-0">Total do edital: 80 questões</span>
         </div>
         <div className="overflow-x-auto">
           <table className="w-full text-left border-collapse">
@@ -114,12 +133,27 @@ export const PerformanceView: React.FC<PerformanceViewProps> = ({ onOpenUpgrade 
                 <th className="py-3 px-4 text-right">Respondidas</th>
                 <th className="py-3 px-4 text-right">Acertos</th>
                 <th className="py-3 px-6 text-right">Status</th>
+                <th className="py-3 pr-5 pl-2 text-right">Ação</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 text-sm">
               {disciplineRows.map((row) => (
-                <tr key={row.discipline} className="hover:bg-slate-50/70">
-                  <td className="py-3 px-6 font-medium text-[#0B1B3A]">{row.discipline}</td>
+                <tr
+                  key={row.discipline}
+                  role="button"
+                  tabIndex={0}
+                  onClick={() => onSelectDiscipline(row.discipline)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      onSelectDiscipline(row.discipline);
+                    }
+                  }}
+                  className="hover:bg-[#FEFCE8]/70 cursor-pointer transition-colors group focus:outline-none focus:bg-[#FEFCE8]"
+                >
+                  <td className="py-3 px-6 font-medium text-[#0B1B3A] group-hover:text-[#B45309] transition-colors">
+                    {row.discipline}
+                  </td>
                   <td className="py-3 px-4 text-right font-mono text-xs text-slate-600 tabular-nums">
                     {row.weight} q
                   </td>
@@ -137,6 +171,12 @@ export const PerformanceView: React.FC<PerformanceViewProps> = ({ onOpenUpgrade 
                     ) : (
                       <span className="text-red-700">{row.pct}% · Vermelho</span>
                     )}
+                  </td>
+                  <td className="py-3 pr-5 pl-2 text-right whitespace-nowrap">
+                    <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#0B1B3A] group-hover:text-[#B45309]">
+                      Treinar
+                      <ChevronRight className="w-3.5 h-3.5 transition-transform group-hover:translate-x-0.5" />
+                    </span>
                   </td>
                 </tr>
               ))}

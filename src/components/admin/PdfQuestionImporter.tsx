@@ -18,6 +18,7 @@ import { OAB_DISCIPLINES } from '../../data/oabSeedData';
 import type { CommentedExam, MockExam, Question } from '../../types/oab';
 import {
   extractTextFromPdfFile,
+  normalizeQuestionFingerprint,
   parseGabaritoText,
   parseOabQuestionsFromText,
 } from '../../utils/oabPdfParser';
@@ -41,11 +42,14 @@ interface ExtractedQuestion {
   jurisprudence?: string;
   memoryTip?: string;
   originReference?: string;
+  isDuplicateInDb?: boolean;
+  duplicateSourceRef?: string;
   selected: boolean;
 }
 
 interface PdfQuestionImporterProps {
   mode?: 'questoes' | 'simulado';
+  existingQuestions?: Question[];
   onClose: () => void;
   onSuccess: (message: string) => void;
   saveQuestionsBatch: (
@@ -71,6 +75,7 @@ function fileToBase64(file: File): Promise<string> {
 
 export const PdfQuestionImporter: React.FC<PdfQuestionImporterProps> = ({
   mode = 'questoes',
+  existingQuestions = [],
   onClose,
   onSuccess,
   saveQuestionsBatch,
@@ -78,6 +83,17 @@ export const PdfQuestionImporter: React.FC<PdfQuestionImporterProps> = ({
   saveCommentedExam,
 }) => {
   const isSimuladoMode = mode === 'simulado';
+
+  const existingFingerprints = React.useMemo(() => {
+    const map = new Map<string, string>();
+    existingQuestions.forEach((q) => {
+      const fp = normalizeQuestionFingerprint(q.statement);
+      if (fp.length >= 20 && !map.has(fp)) {
+        map.set(fp, `${q.discipline} (${q.examNumber || q.year})`);
+      }
+    });
+    return map;
+  }, [existingQuestions]);
 
   // Default to 'local' (100% browser-side, zero AI API key required!)
   const [engineMode, setEngineMode] = useState<'local' | 'ai'>('local');
@@ -89,7 +105,8 @@ export const PdfQuestionImporter: React.FC<PdfQuestionImporterProps> = ({
 
   const [examEdition, setExamEdition] = useState('47º Exame OAB');
   const [year, setYear] = useState(2026);
-  const [maxQuestions, setMaxQuestions] = useState(80);
+  // 0 = Ilimitado (extrai todas as questões do PDF no modo local)
+  const [maxQuestions, setMaxQuestions] = useState(0);
   const [generateComments, setGenerateComments] = useState(true);
   const [isFree, setIsFree] = useState(false);
 
@@ -110,6 +127,7 @@ export const PdfQuestionImporter: React.FC<PdfQuestionImporterProps> = ({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [infoMsg, setInfoMsg] = useState<string | null>(null);
   const [extracted, setExtracted] = useState<ExtractedQuestion[]>([]);
+  const [previewLimit, setPreviewLimit] = useState(50);
   const [summaryText, setSummaryText] = useState('');
   const [gabaritoNotes, setGabaritoNotes] = useState('');
   const [expandedIdx, setExpandedIdx] = useState<number | null>(0);
@@ -216,15 +234,43 @@ export const PdfQuestionImporter: React.FC<PdfQuestionImporterProps> = ({
       );
     }
 
-    setExtracted(result.questions.map((q) => ({ ...q, selected: true })));
+    let dbDuplicateCount = 0;
+    const taggedQuestions: ExtractedQuestion[] = result.questions.map((q) => {
+      const fp = normalizeQuestionFingerprint(q.statement);
+      const matchRef = fp.length >= 20 ? existingFingerprints.get(fp) : undefined;
+      if (matchRef) dbDuplicateCount++;
+      return {
+        ...q,
+        isDuplicateInDb: Boolean(matchRef),
+        duplicateSourceRef: matchRef,
+        // Auto-deselect questions already present in the bank so duplicates aren't re-imported
+        selected: !matchRef,
+      };
+    });
+
+    setExtracted(taggedQuestions);
+    setPreviewLimit(50);
     setSummaryText(result.summary);
     setGabaritoNotes(result.gabaritoNotes);
     setExamEdition(result.examEdition);
     setYear(result.year);
     setMockTitle(result.examTitle);
-    setMockDuration(result.questions.length >= 60 ? 300 : Math.max(15, result.questions.length * 4));
+    setMockDuration(
+      result.questions.length >= 60
+        ? Math.min(1440, Math.max(300, Math.round(result.questions.length * 3.75)))
+        : Math.max(15, result.questions.length * 4),
+    );
     setCommentedTitle(`${result.examEdition} — Prova Comentada`);
     setExpandedIdx(0);
+
+    const dupNotes: string[] = [];
+    if (dbDuplicateCount > 0) {
+      dupNotes.push(`${dbDuplicateCount} já existente(s) no banco desmarcada(s) automaticamente`);
+    }
+    if (result.duplicateInFileCount > 0) {
+      dupNotes.push(`${result.duplicateInFileCount} repetida(s) dentro do próprio PDF ignorada(s)`);
+    }
+    const dupSuffix = dupNotes.length > 0 ? ` · ${dupNotes.join(' · ')}` : '';
 
     const gapWarning =
       result.skippedQuestionNumbers.length > 0
@@ -236,11 +282,11 @@ export const PdfQuestionImporter: React.FC<PdfQuestionImporterProps> = ({
 
     if (result.detectedAnswersCount > 0) {
       setInfoMsg(
-        `${result.questions.length} questões contabilizadas localmente sem API (${result.detectedAnswersCount} com gabarito identificado automaticamente)${gapWarning}`,
+        `${result.questions.length} questões contabilizadas localmente sem API (${result.detectedAnswersCount} com gabarito identificado)${dupSuffix}${gapWarning}`,
       );
     } else {
       setInfoMsg(
-        `${result.questions.length} questões contabilizadas localmente sem API! Envie o PDF do gabarito ou cole "1-A 2-C 3-B..." acima para preencher todos os gabaritos em 1 clique${gapWarning}`,
+        `${result.questions.length} questões contabilizadas localmente sem API${dupSuffix}${gapWarning}`,
       );
     }
   };
@@ -249,7 +295,7 @@ export const PdfQuestionImporter: React.FC<PdfQuestionImporterProps> = ({
     const payload: Record<string, unknown> = {
       examEdition: examEdition.trim(),
       year,
-      maxQuestions: Math.min(40, maxQuestions),
+      maxQuestions: maxQuestions > 0 ? Math.min(40, maxQuestions) : 40,
       generateComments,
     };
     if (inputMode === 'pdf' && selectedFile) {
@@ -287,12 +333,22 @@ export const PdfQuestionImporter: React.FC<PdfQuestionImporterProps> = ({
       throw new Error(data.error || 'Falha ao extrair questões com IA.');
     }
 
-    const items: ExtractedQuestion[] = (data.questions || []).map((q, idx) => ({
-      ...q,
-      questionNumber: idx + 1,
-      hasDetectedAnswer: true,
-      selected: true,
-    }));
+    const seenInAi = new Set<string>();
+    const items: ExtractedQuestion[] = [];
+    (data.questions || []).forEach((q, idx) => {
+      const fp = normalizeQuestionFingerprint(q.statement);
+      if (fp.length >= 20 && seenInAi.has(fp)) return;
+      seenInAi.add(fp);
+      const matchRef = fp.length >= 20 ? existingFingerprints.get(fp) : undefined;
+      items.push({
+        ...q,
+        questionNumber: idx + 1,
+        hasDetectedAnswer: true,
+        isDuplicateInDb: Boolean(matchRef),
+        duplicateSourceRef: matchRef,
+        selected: !matchRef,
+      });
+    });
     if (items.length === 0) {
       throw new Error('Nenhuma questão foi identificada neste material.');
     }
@@ -375,20 +431,30 @@ export const PdfQuestionImporter: React.FC<PdfQuestionImporterProps> = ({
       const createdArtifacts: string[] = [`${savedIds.length} questão(ões) no Banco`];
 
       if (createMock && savedIds.length > 0) {
-        setPublishProgress('Criando Simulado vinculado às questões...');
-        await saveMockExam({
-          id: `mock_pdf_${Date.now()}`,
-          title: (mockTitle.trim() || `Simulado — ${examEdition}`).slice(0, 180),
-          category: mockCategory,
-          examEdition: examEdition.trim().slice(0, 60),
-          year,
-          durationMinutes: Math.max(10, Math.min(360, Number(mockDuration) || 60)),
-          questionIds: savedIds.slice(0, 100),
-          isFree,
-          published: true,
-          version: 1,
-        });
-        createdArtifacts.push('1 Simulado');
+        const MAX_MOCK_IDS = 2000;
+        const baseTitle = (mockTitle.trim() || `Simulado — ${examEdition}`).slice(0, 165);
+        const totalParts = Math.ceil(savedIds.length / MAX_MOCK_IDS);
+        for (let part = 0; part < totalParts; part++) {
+          const partIds = savedIds.slice(part * MAX_MOCK_IDS, (part + 1) * MAX_MOCK_IDS);
+          setPublishProgress(
+            totalParts > 1
+              ? `Criando Simulado (Parte ${part + 1} de ${totalParts})...`
+              : 'Criando Simulado vinculado às questões...',
+          );
+          await saveMockExam({
+            id: `mock_pdf_${Date.now()}_${part + 1}`,
+            title: totalParts > 1 ? `${baseTitle} (Parte ${part + 1})` : baseTitle,
+            category: mockCategory,
+            examEdition: examEdition.trim().slice(0, 60),
+            year,
+            durationMinutes: Math.max(10, Math.min(1440, Number(mockDuration) || 300)),
+            questionIds: partIds,
+            isFree,
+            published: true,
+            version: 1,
+          });
+        }
+        createdArtifacts.push(totalParts > 1 ? `${totalParts} Simulados` : '1 Simulado');
       }
 
       if (createCommented && savedIds.length > 0) {
@@ -446,12 +512,12 @@ export const PdfQuestionImporter: React.FC<PdfQuestionImporterProps> = ({
             <p className="text-xs text-slate-600 mt-0.5">
               {isSimuladoMode ? (
                 <>
-                  Envie o PDF do simulado ou prova oficial (inclusive 2 colunas com até 80 questões) para extrair tudo{' '}
-                  <strong>direto no navegador, sem API</strong>, e já publicar o Simulado completo com cronômetro e gabarito.
+                  Envie o PDF do simulado, apostila ou prova oficial (1 ou 2 colunas, <strong>sem limite de questões</strong>) para extrair tudo{' '}
+                  <strong>direto no navegador, sem API</strong>, e publicar o Simulado completo com cronômetro e gabarito.
                 </>
               ) : (
                 <>
-                  Lê PDFs oficiais da OAB/FGV (inclusive layout de 2 colunas com até 80 questões){' '}
+                  Lê PDFs oficiais da OAB/FGV e apostilas gigantes (1 ou 2 colunas, <strong>extração ilimitada de questões</strong>){' '}
                   <strong>direto no navegador, sem precisar de API ou chave de IA</strong> — e opcionalmente aceita enriquecimento por IA.
                 </>
               )}
@@ -475,6 +541,7 @@ export const PdfQuestionImporter: React.FC<PdfQuestionImporterProps> = ({
             type="button"
             onClick={() => {
               setEngineMode('local');
+              setMaxQuestions(0);
               setErrorMsg(null);
             }}
             className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-md font-bold transition-colors cursor-pointer ${
@@ -484,13 +551,13 @@ export const PdfQuestionImporter: React.FC<PdfQuestionImporterProps> = ({
             }`}
           >
             <Cpu className="w-3.5 h-3.5" />
-            Modo Local — Sem API (Gratuito · Até 80 questões)
+            Modo Local — Sem API (Gratuito · Questões Ilimitadas)
           </button>
           <button
             type="button"
             onClick={() => {
               setEngineMode('ai');
-              setMaxQuestions((m) => Math.min(40, m));
+              setMaxQuestions((m) => (m === 0 ? 40 : Math.min(40, m)));
               setErrorMsg(null);
             }}
             className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-md font-semibold transition-colors cursor-pointer ${
@@ -649,9 +716,14 @@ export const PdfQuestionImporter: React.FC<PdfQuestionImporterProps> = ({
             onChange={(e) => setMaxQuestions(Number(e.target.value))}
             className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm"
           >
+            {engineMode === 'local' && (
+              <option value={0}>Ilimitado (todas do PDF)</option>
+            )}
             <option value={20}>Até 20 questões</option>
             <option value={40}>Até 40 questões</option>
-            {engineMode === 'local' && <option value={80}>Prova completa (até 80 questões)</option>}
+            {engineMode === 'local' && <option value={80}>Até 80 questões</option>}
+            {engineMode === 'local' && <option value={200}>Até 200 questões</option>}
+            {engineMode === 'local' && <option value={500}>Até 500 questões</option>}
           </select>
         </div>
         <div className="flex flex-col justify-end gap-2 pb-1 text-xs font-medium text-slate-700">
@@ -735,7 +807,18 @@ export const PdfQuestionImporter: React.FC<PdfQuestionImporterProps> = ({
                 Confira ou ajuste disciplina e gabarito de qualquer questão antes de publicar no banco e gerar o simulado.
               </p>
             </div>
-            <div className="flex items-center gap-2 text-xs">
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              {extracted.some((q) => q.isDuplicateInDb) && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    setExtracted((prev) => prev.map((q) => ({ ...q, selected: !q.isDuplicateInDb })))
+                  }
+                  className="px-2.5 py-1 rounded border border-amber-300 bg-amber-50 text-amber-900 font-semibold hover:bg-amber-100 cursor-pointer"
+                >
+                  Selecionar apenas novas ({extracted.filter((q) => !q.isDuplicateInDb).length})
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => setExtracted((prev) => prev.map((q) => ({ ...q, selected: true })))}
@@ -753,9 +836,21 @@ export const PdfQuestionImporter: React.FC<PdfQuestionImporterProps> = ({
             </div>
           </div>
 
-          {/* Extracted List */}
+          {extracted.some((q) => q.isDuplicateInDb) && (
+            <div className="rounded-lg bg-amber-50 border border-amber-200 px-3.5 py-2.5 text-xs text-amber-950 flex items-center gap-2">
+              <AlertTriangle className="w-4 h-4 shrink-0 text-amber-700" />
+              <span>
+                <strong>
+                  {extracted.filter((q) => q.isDuplicateInDb).length} questão(ões) repetida(s)
+                </strong>{' '}
+                já existem no banco e foram desmarcadas automaticamente para evitar duplicidade.
+              </span>
+            </div>
+          )}
+
+          {/* Extracted List (paginated for instant rendering even with 1000+ questions) */}
           <div className="space-y-2.5 max-h-[420px] overflow-y-auto pr-1">
-            {extracted.map((q, idx) => {
+            {extracted.slice(0, previewLimit).map((q, idx) => {
               const isOpen = expandedIdx === idx;
               return (
                 <div
@@ -779,6 +874,14 @@ export const PdfQuestionImporter: React.FC<PdfQuestionImporterProps> = ({
                       <span className="font-mono text-xs font-bold text-[#0B1B3A] shrink-0">
                         Q{String(q.questionNumber).padStart(2, '0')}
                       </span>
+                      {q.isDuplicateInDb && (
+                        <span
+                          className="px-2 py-0.5 rounded bg-amber-100 border border-amber-300 text-[10px] font-bold text-amber-900 shrink-0"
+                          title={q.duplicateSourceRef ? `Já existe em: ${q.duplicateSourceRef}` : 'Questão já existe no banco'}
+                        >
+                          Repetida no Banco
+                        </span>
+                      )}
                       <select
                         value={q.discipline}
                         onChange={(e) => {
@@ -866,6 +969,25 @@ export const PdfQuestionImporter: React.FC<PdfQuestionImporterProps> = ({
                 </div>
               );
             })}
+
+            {extracted.length > previewLimit && (
+              <div className="flex items-center justify-center gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setPreviewLimit((n) => n + 50)}
+                  className="px-3.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-[#0B1B3A] hover:bg-slate-50 cursor-pointer"
+                >
+                  Mostrar mais 50 ({previewLimit} de {extracted.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPreviewLimit(extracted.length)}
+                  className="px-3.5 py-1.5 rounded-lg bg-[#0B1B3A] text-white text-xs font-semibold hover:bg-[#132952] cursor-pointer"
+                >
+                  Mostrar todas ({extracted.length})
+                </button>
+              </div>
+            )}
           </div>
 
           {/* Auto-create Simulado & Prova Comentada */}
@@ -892,7 +1014,7 @@ export const PdfQuestionImporter: React.FC<PdfQuestionImporterProps> = ({
                     <input
                       type="number"
                       min={10}
-                      max={360}
+                      max={1440}
                       value={mockDuration}
                       onChange={(e) => setMockDuration(Number(e.target.value))}
                       placeholder="Min"

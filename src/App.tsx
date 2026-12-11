@@ -236,11 +236,15 @@ const WorkspaceShell: React.FC = () => {
     setMobileMenuOpen(false);
   };
 
-  const handleGoToEthicsQuestions = () => {
-    setQuestionDisciplineFilter('Ética Profissional');
+  const handleSelectDiscipline = (discipline: string) => {
+    setQuestionDisciplineFilter(discipline);
     setAdminMode(false);
     setActiveTab('questoes');
     setMobileMenuOpen(false);
+  };
+
+  const handleGoToEthicsQuestions = () => {
+    handleSelectDiscipline('Ética Profissional');
   };
 
   const firstName = profile?.displayName?.split(' ')[0] || 'Estudante';
@@ -570,7 +574,10 @@ const WorkspaceShell: React.FC = () => {
                 <StudyPlanView onOpenUpgrade={() => handleNavigate('assinatura')} />
               )}
               {activeTab === 'desempenho' && (
-                <PerformanceView onOpenUpgrade={() => handleNavigate('assinatura')} />
+                <PerformanceView
+                  onOpenUpgrade={() => handleNavigate('assinatura')}
+                  onSelectDiscipline={handleSelectDiscipline}
+                />
               )}
               {activeTab === 'erros' && <ErrorBookAndFavoritesView mode="erros" />}
               {activeTab === 'favoritos' && <ErrorBookAndFavoritesView mode="favoritos" />}

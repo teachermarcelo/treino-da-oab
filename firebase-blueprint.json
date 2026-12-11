@@ -203,6 +203,7 @@
         "contentBody": { "type": "string", "maxLength": 16000 },
         "legalBasis": { "type": "string", "maxLength": 800 },
         "officialSource": { "type": "string", "maxLength": 240 },
+        "sourceUrl": { "type": "string", "maxLength": 500 },
         "oabRelevance": { "type": "string", "maxLength": 800 },
         "isImportant": { "type": "boolean" },
         "isFree": { "type": "boolean" },

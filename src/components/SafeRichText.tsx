@@ -5,9 +5,23 @@ interface SafeRichTextProps {
   className?: string;
 }
 
+function sanitizeHttpUrl(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+      return parsed.toString();
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 function renderInline(text: string): React.ReactNode[] {
   const tokens: React.ReactNode[] = [];
-  const regex = /(\*\*[^*]+\*\*|\[[^\]]+\]\((https?:\/\/[^\s)]+)\))/g;
+  const regex = /(\*\*[^*]+\*\*|\[[^\]]+\]\((https?:\/\/[^\s)]+)\)|(https?:\/\/[^\s<>()]+))/g;
   let lastIndex = 0;
   let match: RegExpExecArray | null;
   let key = 0;
@@ -25,18 +39,48 @@ function renderInline(text: string): React.ReactNode[] {
       );
     } else if (match[2]) {
       const label = token.slice(1, token.indexOf(']('));
-      const href = match[2];
-      tokens.push(
-        <a
-          key={key++}
-          href={href}
-          target="_blank"
-          rel="noopener noreferrer"
-          className="text-[#0B1B3A] underline decoration-[#D4A017] underline-offset-2 hover:text-[#B8860B]"
-        >
-          {label}
-        </a>,
-      );
+      const safeHref = sanitizeHttpUrl(match[2]);
+      if (safeHref) {
+        tokens.push(
+          <a
+            key={key++}
+            href={safeHref}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="text-[#0B1B3A] font-medium underline decoration-[#D4A017] underline-offset-2 hover:text-[#B8860B] break-words"
+          >
+            {label}
+          </a>,
+        );
+      } else {
+        tokens.push(<React.Fragment key={key++}>{label}</React.Fragment>);
+      }
+    } else if (match[3]) {
+      // Bare URL: peel trailing sentence punctuation safely
+      let rawUrl = match[3];
+      let trailing = '';
+      while (/[.,;:!?]$/.test(rawUrl)) {
+        trailing = rawUrl.slice(-1) + trailing;
+        rawUrl = rawUrl.slice(0, -1);
+      }
+      const safeHref = sanitizeHttpUrl(rawUrl);
+      if (safeHref) {
+        tokens.push(
+          <React.Fragment key={key++}>
+            <a
+              href={safeHref}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="text-[#0B1B3A] font-medium underline decoration-[#D4A017] underline-offset-2 hover:text-[#B8860B] break-all"
+            >
+              {rawUrl}
+            </a>
+            {trailing}
+          </React.Fragment>,
+        );
+      } else {
+        tokens.push(<React.Fragment key={key++}>{token}</React.Fragment>);
+      }
     }
     lastIndex = regex.lastIndex;
   }
@@ -47,11 +91,18 @@ function renderInline(text: string): React.ReactNode[] {
   return tokens;
 }
 
-// Strips raw HTML tags safely when admin previews pasted HTML, rendering structured React nodes without dangerouslySetInnerHTML
+// Strips raw HTML tags safely when admin previews pasted HTML, preserving safe http(s) links without dangerouslySetInnerHTML
 function normalizeInputToLines(raw: string): string[] {
   const cleaned = raw
     .replace(/<script[\s\S]*?<\/script>/gi, '')
     .replace(/<style[\s\S]*?<\/style>/gi, '')
+    .replace(
+      /<a\s+[^>]*href=["'](https?:\/\/[^"'\s]+)["'][^>]*>([\s\S]*?)<\/a>/gi,
+      (_m, href: string, inner: string) => {
+        const text = inner.replace(/<[^>]+>/g, '').trim() || href;
+        return `[${text}](${href})`;
+      },
+    )
     .replace(/<h1[^>]*>(.*?)<\/h1>/gi, '\n# $1\n')
     .replace(/<h2[^>]*>(.*?)<\/h2>/gi, '\n## $1\n')
     .replace(/<h3[^>]*>(.*?)<\/h3>/gi, '\n### $1\n')

@@ -2,8 +2,11 @@ import React, { useMemo, useState } from 'react';
 import {
   Bookmark,
   CheckCircle2,
+  Eye,
+  EyeOff,
   Filter,
   Lock,
+  RotateCcw,
   Search,
   Sparkles,
   XCircle,
@@ -36,17 +39,26 @@ export const QuestionBankView: React.FC<QuestionBankViewProps> = ({
 
   const [disciplineFilter, setDisciplineFilter] = useState(initialDiscipline);
   const [difficultyFilter, setDifficultyFilter] = useState<'todas' | 'facil' | 'media' | 'dificil'>('todas');
-  const [statusFilter, setStatusFilter] = useState<'todas' | 'nao_respondidas' | 'erradas' | 'acertadas'>('todas');
+  const [statusFilter, setStatusFilter] = useState<
+    'todas' | 'nao_respondidas' | 'respondidas' | 'erradas' | 'acertadas'
+  >('todas');
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedMap, setSelectedMap] = useState<Record<string, 'A' | 'B' | 'C' | 'D'>>({});
   const [submittedMap, setSubmittedMap] = useState<Record<string, boolean>>({});
+  const [retryingMap, setRetryingMap] = useState<Record<string, boolean>>({});
   const [savingId, setSavingId] = useState<string | null>(null);
+  const [visibleCount, setVisibleCount] = useState(30);
 
   const answersByQuestion = useMemo(() => {
     const m = new Map<string, (typeof answers)[0]>();
     answers.forEach((a) => m.set(a.questionId, a));
     return m;
   }, [answers]);
+
+  const completedInBankCount = useMemo(
+    () => questions.filter((q) => answersByQuestion.has(q.id)).length,
+    [answersByQuestion, questions],
+  );
 
   const favoriteIds = useMemo(() => new Set(favorites.map((f) => f.questionId)), [favorites]);
 
@@ -56,6 +68,7 @@ export const QuestionBankView: React.FC<QuestionBankViewProps> = ({
       if (difficultyFilter !== 'todas' && q.difficulty !== difficultyFilter) return false;
       const ans = answersByQuestion.get(q.id);
       if (statusFilter === 'nao_respondidas' && ans) return false;
+      if (statusFilter === 'respondidas' && !ans) return false;
       if (statusFilter === 'erradas' && (!ans || ans.isCorrect)) return false;
       if (statusFilter === 'acertadas' && (!ans || !ans.isCorrect)) return false;
       if (searchTerm.trim()) {
@@ -67,12 +80,16 @@ export const QuestionBankView: React.FC<QuestionBankViewProps> = ({
     });
   }, [answersByQuestion, difficultyFilter, disciplineFilter, questions, searchTerm, statusFilter]);
 
+  const hidingCompleted = statusFilter === 'nao_respondidas';
+  const reviewingCompleted = statusFilter === 'respondidas';
+
   const handleConfirmAnswer = async (q: Question) => {
     const chosen = selectedMap[q.id];
     if (!chosen) return;
     setSavingId(q.id);
     try {
       await recordAnswer(q, chosen);
+      setRetryingMap((prev) => ({ ...prev, [q.id]: false }));
       setSubmittedMap((prev) => ({ ...prev, [q.id]: true }));
     } finally {
       setSavingId(null);
@@ -135,39 +152,85 @@ export const QuestionBankView: React.FC<QuestionBankViewProps> = ({
 
           <select
             value={statusFilter}
-            onChange={(e) => setStatusFilter(e.target.value as typeof statusFilter)}
+            onChange={(e) => {
+              setStatusFilter(e.target.value as typeof statusFilter);
+              setVisibleCount(30);
+            }}
             className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white focus:outline-none focus:border-[#0B1B3A]"
           >
             <option value="todas">Todos os status</option>
             <option value="nao_respondidas">Não respondidas</option>
+            <option value="respondidas">Já realizadas (rever)</option>
             <option value="erradas">Respondidas com erro</option>
             <option value="acertadas">Já acertadas</option>
           </select>
         </div>
 
-        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
-          <div className="flex items-center gap-1.5">
-            <Filter className="w-3.5 h-3.5" />
-            <span>
-              {isPremiumActive
-                ? 'Acesso Premium ativo: todas as questões, análises completas e jurisprudência liberadas.'
-                : 'Plano Gratuito: questões abertas liberadas. Assine o Premium (R$ 9,90/mês) para desbloquear todo o banco.'}
-            </span>
-          </div>
-          {(disciplineFilter !== 'Todas' || difficultyFilter !== 'todas' || statusFilter !== 'todas' || searchTerm) && (
+        {/* Quick Action Buttons: Ocultar realizadas / Rever realizadas */}
+        <div className="flex flex-wrap items-center justify-between gap-3 pt-1 border-t border-slate-100">
+          <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
               onClick={() => {
-                setDisciplineFilter('Todas');
-                setDifficultyFilter('todas');
-                setStatusFilter('todas');
-                setSearchTerm('');
+                setStatusFilter(hidingCompleted ? 'todas' : 'nao_respondidas');
+                setVisibleCount(30);
               }}
-              className="text-[#0B1B3A] font-semibold hover:underline cursor-pointer"
+              className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold border transition-colors cursor-pointer ${
+                hidingCompleted
+                  ? 'bg-[#0B1B3A] border-[#0B1B3A] text-white'
+                  : 'bg-white border-slate-300 text-[#0B1B3A] hover:bg-slate-50'
+              }`}
             >
-              Limpar filtros
+              {hidingCompleted ? <Eye className="w-3.5 h-3.5 text-[#EAB308]" /> : <EyeOff className="w-3.5 h-3.5" />}
+              {hidingCompleted
+                ? `Mostrar questões realizadas (${completedInBankCount})`
+                : `Ocultar questões realizadas (${completedInBankCount})`}
             </button>
-          )}
+
+            <button
+              type="button"
+              onClick={() => {
+                setStatusFilter(reviewingCompleted ? 'todas' : 'respondidas');
+                setVisibleCount(30);
+              }}
+              className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold border transition-colors cursor-pointer ${
+                reviewingCompleted
+                  ? 'bg-[#FEFCE8] border-[#EAB308] text-[#0B1B3A]'
+                  : 'bg-white border-slate-300 text-slate-700 hover:bg-slate-50'
+              }`}
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              {reviewingCompleted
+                ? 'Sair da revisão (ver todas)'
+                : `Rever realizadas (${completedInBankCount})`}
+            </button>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-3 text-xs text-slate-500">
+            <div className="flex items-center gap-1.5">
+              <Filter className="w-3.5 h-3.5" />
+              <span>
+                {isPremiumActive
+                  ? 'Plano Premium ativo'
+                  : 'Plano Gratuito · R$ 9,90/mês libera todo o banco'}
+              </span>
+            </div>
+            {(disciplineFilter !== 'Todas' || difficultyFilter !== 'todas' || statusFilter !== 'todas' || searchTerm) && (
+              <button
+                type="button"
+                onClick={() => {
+                  setDisciplineFilter('Todas');
+                  setDifficultyFilter('todas');
+                  setStatusFilter('todas');
+                  setSearchTerm('');
+                  setVisibleCount(30);
+                }}
+                className="text-[#0B1B3A] font-semibold hover:underline cursor-pointer"
+              >
+                Limpar filtros
+              </button>
+            )}
+          </div>
         </div>
       </div>
 
@@ -179,11 +242,14 @@ export const QuestionBankView: React.FC<QuestionBankViewProps> = ({
         </div>
       ) : (
         <div className="space-y-5">
-          {filteredQuestions.map((q, index) => {
+          {filteredQuestions.slice(0, visibleCount).map((q, index) => {
             const locked = !q.isFree && !isPremiumActive;
             const existingAns = answersByQuestion.get(q.id);
-            const isRevealed = Boolean(submittedMap[q.id] || existingAns);
-            const chosenOption = selectedMap[q.id] || existingAns?.selectedOption;
+            const isRetrying = Boolean(retryingMap[q.id]);
+            const isRevealed = !isRetrying && Boolean(submittedMap[q.id] || existingAns);
+            const chosenOption = isRetrying
+              ? selectedMap[q.id]
+              : selectedMap[q.id] || existingAns?.selectedOption;
             const isFav = favoriteIds.has(q.id);
             const inErrorBook = existingAns?.inErrorBook ?? false;
 
@@ -211,6 +277,28 @@ export const QuestionBankView: React.FC<QuestionBankViewProps> = ({
                   </div>
 
                   <div className="flex items-center gap-2">
+                    {!locked && existingAns && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (isRetrying) {
+                            setRetryingMap((prev) => ({ ...prev, [q.id]: false }));
+                          } else {
+                            setRetryingMap((prev) => ({ ...prev, [q.id]: true }));
+                            setSubmittedMap((prev) => ({ ...prev, [q.id]: false }));
+                            setSelectedMap((prev) => {
+                              const next = { ...prev };
+                              delete next[q.id];
+                              return next;
+                            });
+                          }
+                        }}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md text-xs font-medium border border-slate-200 text-slate-700 hover:bg-slate-50 transition-colors cursor-pointer"
+                      >
+                        <RotateCcw className="w-3.5 h-3.5" />
+                        {isRetrying ? 'Ver resposta anterior' : 'Refazer questão'}
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => toggleFavorite(q)}
@@ -401,6 +489,18 @@ export const QuestionBankView: React.FC<QuestionBankViewProps> = ({
               </article>
             );
           })}
+
+          {filteredQuestions.length > visibleCount && (
+            <div className="flex items-center justify-center gap-3 pt-2">
+              <button
+                type="button"
+                onClick={() => setVisibleCount((n) => n + 30)}
+                className="px-5 py-2.5 rounded-lg bg-[#0B1B3A] text-white text-xs font-semibold hover:bg-[#132952] transition-colors cursor-pointer"
+              >
+                Carregar mais questões ({visibleCount} de {filteredQuestions.length})
+              </button>
+            </div>
+          )}
         </div>
       )}
     </div>

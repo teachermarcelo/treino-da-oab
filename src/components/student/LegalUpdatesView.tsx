@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { BookOpen, Lock, Newspaper, ShieldCheck } from 'lucide-react';
+import { BookOpen, ExternalLink, Lock, Newspaper, ShieldCheck } from 'lucide-react';
 import { useOabData } from '../../context/OabDataContext';
 import type { LegalUpdate, LegalUpdateCategory } from '../../types/oab';
 import { SafeRichText } from '../SafeRichText';
@@ -23,6 +23,16 @@ const STATUS_LABEL: Record<LegalUpdate['legalStatus'], { text: string; cls: stri
   superada: { text: 'Entendimento superado (referência histórica)', cls: 'text-red-700' },
 };
 
+function getSafeExternalUrl(url?: string): string | null {
+  if (!url?.trim()) return null;
+  try {
+    const parsed = new URL(url.trim());
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:' ? parsed.toString() : null;
+  } catch {
+    return null;
+  }
+}
+
 export const LegalUpdatesView: React.FC<LegalUpdatesViewProps> = ({ onOpenUpgrade }) => {
   const { legalUpdates, isPremiumActive } = useOabData();
   const [catFilter, setCatFilter] = useState<'todas' | LegalUpdateCategory>('todas');
@@ -34,6 +44,7 @@ export const LegalUpdatesView: React.FC<LegalUpdatesViewProps> = ({ onOpenUpgrad
 
   if (selectedUpdate) {
     const statusInfo = STATUS_LABEL[selectedUpdate.legalStatus];
+    const safeSourceUrl = getSafeExternalUrl(selectedUpdate.sourceUrl);
     return (
       <div className="space-y-6">
         <button
@@ -65,7 +76,7 @@ export const LegalUpdatesView: React.FC<LegalUpdatesViewProps> = ({ onOpenUpgrad
 
           <SafeRichText content={selectedUpdate.contentBody} />
 
-          <div className="bg-[#F8FAFC] border border-slate-200 rounded-lg p-5 space-y-2 text-xs text-slate-700">
+          <div className="bg-[#F8FAFC] border border-slate-200 rounded-lg p-5 space-y-3 text-xs text-slate-700">
             {selectedUpdate.legalBasis && (
               <p>
                 <strong className="text-[#0B1B3A]">Fundamentação legal:</strong> {selectedUpdate.legalBasis}
@@ -76,12 +87,25 @@ export const LegalUpdatesView: React.FC<LegalUpdatesViewProps> = ({ onOpenUpgrad
                 <strong className="text-[#0B1B3A]">Relação com o Exame de Ordem:</strong> {selectedUpdate.oabRelevance}
               </p>
             )}
-            <p className="flex items-center gap-1.5 text-slate-600 pt-1">
-              <ShieldCheck className="w-4 h-4 text-emerald-700 shrink-0" />
-              <span>
-                <strong>Fonte oficial validada:</strong> {selectedUpdate.officialSource}
-              </span>
-            </p>
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+              <p className="flex items-center gap-1.5 text-slate-600">
+                <ShieldCheck className="w-4 h-4 text-emerald-700 shrink-0" />
+                <span>
+                  <strong>Fonte oficial validada:</strong> {selectedUpdate.officialSource}
+                </span>
+              </p>
+              {safeSourceUrl && (
+                <a
+                  href={safeSourceUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#0B1B3A] text-white text-xs font-semibold hover:bg-[#132952] whitespace-nowrap"
+                >
+                  Acessar fonte oficial / link completo
+                  <ExternalLink className="w-3.5 h-3.5" />
+                </a>
+              )}
+            </div>
           </div>
         </article>
       </div>
@@ -119,10 +143,12 @@ export const LegalUpdatesView: React.FC<LegalUpdatesViewProps> = ({ onOpenUpgrad
         {filtered.map((item) => {
           const locked = !item.isFree && !isPremiumActive;
           const statusInfo = STATUS_LABEL[item.legalStatus];
+          const safeSourceUrl = getSafeExternalUrl(item.sourceUrl);
           return (
             <article
               key={item.id}
-              className="bg-white border border-slate-200 rounded-xl p-6 flex flex-col justify-between space-y-4"
+              onClick={() => (locked ? onOpenUpgrade() : setSelectedUpdate(item))}
+              className="bg-white border border-slate-200 hover:border-[#0B1B3A]/40 rounded-xl p-6 flex flex-col justify-between space-y-4 cursor-pointer transition-colors"
             >
               <div className="space-y-2.5">
                 <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
@@ -143,7 +169,21 @@ export const LegalUpdatesView: React.FC<LegalUpdatesViewProps> = ({ onOpenUpgrad
 
                 <h2 className="text-lg font-semibold text-[#0B1B3A] leading-snug">{item.title}</h2>
                 <p className="text-sm text-slate-600 leading-relaxed">{item.summary}</p>
-                <p className="text-xs text-slate-500">Fonte: {item.officialSource}</p>
+                <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
+                  <span>Fonte: {item.officialSource}</span>
+                  {safeSourceUrl && (
+                    <a
+                      href={safeSourceUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      onClick={(e) => e.stopPropagation()}
+                      className="inline-flex items-center gap-1 font-semibold text-[#0B1B3A] underline decoration-[#EAB308] hover:text-[#B8860B]"
+                    >
+                      Link oficial
+                      <ExternalLink className="w-3 h-3" />
+                    </a>
+                  )}
+                </div>
               </div>
 
               <div className="pt-3 border-t border-slate-100 flex items-center justify-between gap-3">
@@ -153,7 +193,10 @@ export const LegalUpdatesView: React.FC<LegalUpdatesViewProps> = ({ onOpenUpgrad
                 {locked ? (
                   <button
                     type="button"
-                    onClick={onOpenUpgrade}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onOpenUpgrade();
+                    }}
                     className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#FEFCE8] border border-[#EAB308] text-[#0B1B3A] text-xs font-semibold cursor-pointer"
                   >
                     <Lock className="w-3.5 h-3.5 text-[#B8860B]" />
@@ -162,7 +205,10 @@ export const LegalUpdatesView: React.FC<LegalUpdatesViewProps> = ({ onOpenUpgrad
                 ) : (
                   <button
                     type="button"
-                    onClick={() => setSelectedUpdate(item)}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setSelectedUpdate(item);
+                    }}
                     className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#0B1B3A] text-white text-xs font-semibold hover:bg-[#132952] cursor-pointer"
                   >
                     <BookOpen className="w-3.5 h-3.5" />

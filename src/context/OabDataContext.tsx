@@ -105,6 +105,7 @@ interface OabContextValue {
   saveQuestion: (q: Omit<Question, 'createdAt' | 'updatedAt'>) => Promise<void>;
   saveQuestionsBatch: (items: Array<Omit<Question, 'createdAt' | 'updatedAt'>>, onProgress?: (done: number, total: number) => void) => Promise<void>;
   deleteQuestion: (id: string) => Promise<void>;
+  deleteQuestionsBatch: (ids: string[]) => Promise<number>;
   saveMockExam: (m: Omit<MockExam, 'createdAt' | 'updatedAt'>) => Promise<void>;
   deleteMockExam: (id: string) => Promise<void>;
   saveCommentedExam: (e: Omit<CommentedExam, 'createdAt' | 'updatedAt'>) => Promise<void>;
@@ -249,12 +250,12 @@ export const OabDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
         ? query(collection(db, 'oabCalendar'), limit(20))
         : query(collection(db, 'oabCalendar'), where('editionNumber', '>=', 1), limit(20));
 
-      // Load questions according to access level (high limit so imported 80q exams are never truncated)
+      // Load questions according to access level (high cap so large imported question banks load completely)
       const qQuery = userIsAdmin
-        ? query(collection(db, 'questions'), limit(2000))
+        ? query(collection(db, 'questions'), limit(5000))
         : userIsPremium
-        ? query(collection(db, 'questions'), where('published', '==', true), limit(2000))
-        : query(collection(db, 'questions'), where('published', '==', true), where('isFree', '==', true), limit(500));
+        ? query(collection(db, 'questions'), where('published', '==', true), limit(5000))
+        : query(collection(db, 'questions'), where('published', '==', true), where('isFree', '==', true), limit(1000));
 
       // Load mock exams
       const mQuery = userIsAdmin
@@ -1267,7 +1268,7 @@ export const OabDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
       onProgress?: (done: number, total: number) => void,
     ) => {
       if (!isAdmin || items.length === 0) return;
-      const CHUNK_SIZE = 25;
+      const CHUNK_SIZE = 100;
       let done = 0;
       for (let i = 0; i < items.length; i += CHUNK_SIZE) {
         const chunk = items.slice(i, i + CHUNK_SIZE);
@@ -1327,6 +1328,32 @@ export const OabDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
     [isAdmin, writeAuditLog],
   );
 
+  const deleteQuestionsBatch = useCallback(
+    async (ids: string[]): Promise<number> => {
+      if (!isAdmin || ids.length === 0) return 0;
+      const uniqueIds = Array.from(new Set(ids));
+      const CHUNK_SIZE = 100;
+      for (let i = 0; i < uniqueIds.length; i += CHUNK_SIZE) {
+        const chunk = uniqueIds.slice(i, i + CHUNK_SIZE);
+        const batch = writeBatch(db);
+        for (const id of chunk) {
+          batch.delete(doc(db, 'questions', id));
+        }
+        await batch.commit();
+      }
+      await writeAuditLog(
+        'DELETE_DUPLICATE_QUESTIONS',
+        'questions',
+        uniqueIds[0] || 'batch',
+        `Removidas ${uniqueIds.length} questão(ões) repetidas em lote.`,
+      );
+      const removedSet = new Set(uniqueIds);
+      setDbQuestions((prev) => prev.filter((q) => !removedSet.has(q.id)));
+      return uniqueIds.length;
+    },
+    [isAdmin, writeAuditLog],
+  );
+
   const saveMockExam = useCallback(
     async (m: Omit<MockExam, 'createdAt' | 'updatedAt'>) => {
       if (!isAdmin) return;
@@ -1337,8 +1364,8 @@ export const OabDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
         category: m.category,
         examEdition: (m.examEdition || '').slice(0, 60),
         year: m.year || 2025,
-        durationMinutes: Number(m.durationMinutes),
-        questionIds: m.questionIds.slice(0, 100),
+        durationMinutes: Math.max(5, Math.min(1440, Number(m.durationMinutes) || 60)),
+        questionIds: m.questionIds.slice(0, 2000),
         isFree: Boolean(m.isFree),
         published: Boolean(m.published),
         version: existing.exists() ? Number((existing.data().version || 1) + 1) : 1,
@@ -1412,6 +1439,7 @@ export const OabDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
         contentBody: u.contentBody.slice(0, 16000),
         legalBasis: (u.legalBasis || '').slice(0, 800),
         officialSource: u.officialSource.slice(0, 240),
+        sourceUrl: (u.sourceUrl || '').trim().slice(0, 500),
         oabRelevance: (u.oabRelevance || '').slice(0, 800),
         isImportant: Boolean(u.isImportant),
         isFree: Boolean(u.isFree),
@@ -1554,6 +1582,7 @@ export const OabDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
         saveQuestion,
         saveQuestionsBatch,
         deleteQuestion,
+        deleteQuestionsBatch,
         saveMockExam,
         deleteMockExam,
         saveCommentedExam,

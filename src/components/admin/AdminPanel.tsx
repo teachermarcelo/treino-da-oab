@@ -1,17 +1,22 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   Activity,
+  AlertTriangle,
   BarChart3,
   BookOpen,
   Calendar,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   CreditCard,
   Database,
   Edit3,
+  ExternalLink,
   Eye,
   FileCode,
   FileText,
   KeyRound,
+  Link2,
   Lock,
   Newspaper,
   Plus,
@@ -33,7 +38,7 @@ import {
   YAxis,
 } from 'recharts';
 import { useOabData } from '../../context/OabDataContext';
-import { OAB_DISCIPLINES } from '../../data/oabSeedData';
+import { CURATED_QUESTIONS, OAB_DISCIPLINES } from '../../data/oabSeedData';
 import type {
   AdminTab,
   CommentedExam,
@@ -49,6 +54,10 @@ import { PdfQuestionImporter } from './PdfQuestionImporter';
 import { CalendarTextImporter } from './CalendarTextImporter';
 import { AdminPasswordGate } from './AdminPasswordGate';
 import { formatBrDate } from '../../utils/oabCalendarParser';
+import { normalizeQuestionFingerprint } from '../../utils/oabPdfParser';
+import { matchQuestionsForCommentedExam } from '../../utils/examMatching';
+
+const CURATED_QUESTION_IDS = new Set(CURATED_QUESTIONS.map((q) => q.id));
 
 const ADMIN_TABS: Array<{ id: AdminTab; label: string; icon: React.ComponentType<{ className?: string }> }> = [
   { id: 'visao_geral', label: 'Visão Geral', icon: BarChart3 },
@@ -66,7 +75,7 @@ function isSafeHttpsUrl(value: string): boolean {
   if (!value.trim()) return true;
   try {
     const parsed = new URL(value.trim());
-    return parsed.protocol === 'https:';
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
   } catch {
     return false;
   }
@@ -148,6 +157,7 @@ const EMPTY_UPDATE: Omit<LegalUpdate, 'createdAt' | 'updatedAt'> = {
   contentBody: '',
   legalBasis: '',
   officialSource: 'Planalto / STF / STJ / CFOAB',
+  sourceUrl: '',
   oabRelevance: 'Alta incidência na 1ª Fase da OAB',
   isImportant: true,
   isFree: true,
@@ -198,6 +208,7 @@ const AdminPanelInner: React.FC<AdminPanelInnerProps> = ({
     saveQuestion,
     saveQuestionsBatch,
     deleteQuestion,
+    deleteQuestionsBatch,
     saveMockExam,
     deleteMockExam,
     saveCommentedExam,
@@ -224,19 +235,27 @@ const AdminPanelInner: React.FC<AdminPanelInnerProps> = ({
   const [showBulkImport, setShowBulkImport] = useState(false);
   const [bulkJson, setBulkJson] = useState('');
   const [qSearch, setQSearch] = useState('');
+  const [showOnlyDuplicates, setShowOnlyDuplicates] = useState(false);
+  const [confirmCleanDuplicates, setConfirmCleanDuplicates] = useState(false);
+  const [qVisibleCount, setQVisibleCount] = useState(50);
 
   // Mock form & PDF import
   const [mForm, setMForm] = useState<Omit<MockExam, 'createdAt' | 'updatedAt'>>(EMPTY_MOCK);
   const [showMForm, setShowMForm] = useState(false);
   const [showMockPdfImport, setShowMockPdfImport] = useState(false);
 
-  // Commented exam form
+  // Commented exam form & clickable preview
   const [eForm, setEForm] = useState<Omit<CommentedExam, 'createdAt' | 'updatedAt'>>(EMPTY_EXAM);
   const [showEForm, setShowEForm] = useState(false);
+  const [expandedExamId, setExpandedExamId] = useState<string | null>(null);
+  const [expandedExamQId, setExpandedExamQId] = useState<string | null>(null);
 
   // Legal content editor
   const [uForm, setUForm] = useState<Omit<LegalUpdate, 'createdAt' | 'updatedAt'>>(EMPTY_UPDATE);
   const [editorMode, setEditorMode] = useState<'visual' | 'html' | 'preview'>('visual');
+  const [showLinkInserter, setShowLinkInserter] = useState(false);
+  const [linkText, setLinkText] = useState('');
+  const [linkUrl, setLinkUrl] = useState('');
 
   // Calendar form
   const [cForm, setCForm] = useState<Omit<OabCalendarEdition, 'updatedAt'>>(EMPTY_CALENDAR);
@@ -297,16 +316,68 @@ const AdminPanelInner: React.FC<AdminPanelInnerProps> = ({
     );
   }, [allUsers, userSearch]);
 
+  const duplicateAnalysis = useMemo(() => {
+    const groups = new Map<string, Question[]>();
+    questions.forEach((q) => {
+      const fp = normalizeQuestionFingerprint(q.statement);
+      if (fp.length < 20) return;
+      const list = groups.get(fp) || [];
+      list.push(q);
+      groups.set(fp, list);
+    });
+
+    const allDuplicateIds = new Set<string>();
+    const extraDuplicateIds: string[] = [];
+    const groupSizeById = new Map<string, number>();
+    let duplicateGroupCount = 0;
+
+    groups.forEach((list) => {
+      if (list.length <= 1) return;
+      duplicateGroupCount++;
+      // Keep the best copy: prefer curated seed ID, richest commentary, published, then oldest
+      const sorted = [...list].sort((a, b) => {
+        const aCurated = CURATED_QUESTION_IDS.has(a.id) ? 1 : 0;
+        const bCurated = CURATED_QUESTION_IDS.has(b.id) ? 1 : 0;
+        if (aCurated !== bCurated) return bCurated - aCurated;
+        const aScore = (a.explanation?.length || 0) + (a.legalBasis?.length || 0);
+        const bScore = (b.explanation?.length || 0) + (b.legalBasis?.length || 0);
+        if (aScore !== bScore) return bScore - aScore;
+        if (a.published !== b.published) return a.published ? -1 : 1;
+        return String(a.createdAt || '').localeCompare(String(b.createdAt || ''));
+      });
+      sorted.forEach((item, idx) => {
+        allDuplicateIds.add(item.id);
+        groupSizeById.set(item.id, sorted.length);
+        if (idx > 0) {
+          extraDuplicateIds.push(item.id);
+        }
+      });
+    });
+
+    return {
+      allDuplicateIds,
+      extraDuplicateIds,
+      extraDuplicateSet: new Set(extraDuplicateIds),
+      groupSizeById,
+      duplicateGroupCount,
+    };
+  }, [questions]);
+
   const filteredQuestions = useMemo(() => {
     const term = qSearch.trim().toLowerCase();
-    if (!term) return questions;
-    return questions.filter(
-      (q) =>
+    return questions.filter((q) => {
+      if (showOnlyDuplicates && !duplicateAnalysis.allDuplicateIds.has(q.id)) {
+        return false;
+      }
+      if (!term) return true;
+      return (
         q.discipline.toLowerCase().includes(term) ||
         q.subject.toLowerCase().includes(term) ||
-        q.statement.toLowerCase().includes(term),
-    );
-  }, [qSearch, questions]);
+        q.statement.toLowerCase().includes(term) ||
+        (q.examNumber || '').toLowerCase().includes(term)
+      );
+    });
+  }, [duplicateAnalysis.allDuplicateIds, qSearch, questions, showOnlyDuplicates]);
 
   const filteredSubs = useMemo(() => {
     if (subFilter === 'all') return allSubscriptions;
@@ -358,6 +429,19 @@ const AdminPanelInner: React.FC<AdminPanelInnerProps> = ({
       showToast('err', 'Todas as quatro alternativas (A, B, C e D) devem ser preenchidas.');
       return;
     }
+    if (!qForm.id) {
+      const fp = normalizeQuestionFingerprint(qForm.statement);
+      if (fp.length >= 20) {
+        const duplicate = questions.find((q) => normalizeQuestionFingerprint(q.statement) === fp);
+        if (duplicate) {
+          showToast(
+            'err',
+            `Questão repetida detectada: este enunciado já está cadastrado em ${duplicate.discipline} (${duplicate.examNumber || duplicate.year}).`,
+          );
+          return;
+        }
+      }
+    }
     setBusy(true);
     try {
       const id = qForm.id || slugId('q');
@@ -381,11 +465,26 @@ const AdminPanelInner: React.FC<AdminPanelInnerProps> = ({
         setBusy(false);
         return;
       }
-      let imported = 0;
-      for (const raw of parsed.slice(0, 30)) {
+
+      const existingFingerprints = new Set<string>();
+      questions.forEach((q) => {
+        const fp = normalizeQuestionFingerprint(q.statement);
+        if (fp.length >= 20) existingFingerprints.add(fp);
+      });
+
+      const toSave: Array<Omit<Question, 'createdAt' | 'updatedAt'>> = [];
+      let skippedDuplicates = 0;
+
+      for (const raw of parsed) {
         const item = raw as Partial<Question>;
         if (!item.discipline || !item.subject || !item.statement || !Array.isArray(item.alternatives)) continue;
-        await saveQuestion({
+        const fp = normalizeQuestionFingerprint(item.statement);
+        if (fp.length >= 20 && existingFingerprints.has(fp)) {
+          skippedDuplicates++;
+          continue;
+        }
+        if (fp.length >= 20) existingFingerprints.add(fp);
+        toSave.push({
           ...EMPTY_QUESTION,
           ...item,
           id: item.id || slugId('q_imp'),
@@ -400,13 +499,45 @@ const AdminPanelInner: React.FC<AdminPanelInnerProps> = ({
           isFree: Boolean(item.isFree),
           version: 1,
         });
-        imported++;
       }
-      showToast('ok', `${imported} questão(ões) importada(s) com sucesso para o banco.`);
+
+      if (toSave.length === 0) {
+        showToast(
+          'err',
+          skippedDuplicates > 0
+            ? `Nenhuma questão nova importada: todas as ${skippedDuplicates} questão(ões) do JSON já existem no banco.`
+            : 'Nenhuma questão válida encontrada no JSON.',
+        );
+        setBusy(false);
+        return;
+      }
+
+      await saveQuestionsBatch(toSave);
+      showToast(
+        'ok',
+        `${toSave.length} questão(ões) importada(s) com sucesso${
+          skippedDuplicates > 0 ? ` (${skippedDuplicates} repetida(s) ignorada(s) automaticamente)` : ''
+        }.`,
+      );
       setBulkJson('');
       setShowBulkImport(false);
     } catch {
       showToast('err', 'JSON inválido. Verifique a sintaxe antes de importar.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleCleanExtraDuplicates = async () => {
+    if (duplicateAnalysis.extraDuplicateIds.length === 0) return;
+    setBusy(true);
+    try {
+      const removed = await deleteQuestionsBatch(duplicateAnalysis.extraDuplicateIds);
+      setConfirmCleanDuplicates(false);
+      setShowOnlyDuplicates(false);
+      showToast('ok', `${removed} cópia(s) repetida(s) removida(s) do banco com segurança.`);
+    } catch {
+      showToast('err', 'Erro ao remover questões repetidas no Firestore.');
     } finally {
       setBusy(false);
     }
@@ -464,10 +595,31 @@ const AdminPanelInner: React.FC<AdminPanelInnerProps> = ({
     }));
   };
 
+  const handleInsertLink = () => {
+    const cleanedUrl = linkUrl.trim();
+    if (!cleanedUrl || !isSafeHttpsUrl(cleanedUrl)) {
+      showToast('err', 'Informe uma URL válida começando com https:// ou http://.');
+      return;
+    }
+    const label = linkText.trim() || cleanedUrl;
+    const snippet =
+      editorMode === 'html'
+        ? `<a href="${cleanedUrl}" target="_blank" rel="noopener noreferrer">${label}</a>`
+        : `[${label}](${cleanedUrl})`;
+    insertSnippet(snippet);
+    setLinkText('');
+    setLinkUrl('');
+    setShowLinkInserter(false);
+  };
+
   const handleSaveLegalUpdate = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!uForm.title.trim() || !uForm.summary.trim() || !uForm.contentBody.trim()) {
       showToast('err', 'Preencha título, resumo executivo e conteúdo do artigo.');
+      return;
+    }
+    if (uForm.sourceUrl && !isSafeHttpsUrl(uForm.sourceUrl)) {
+      showToast('err', 'O Link Oficial da notícia deve começar com https:// ou http://.');
       return;
     }
     setBusy(true);
@@ -475,6 +627,7 @@ const AdminPanelInner: React.FC<AdminPanelInnerProps> = ({
       await saveLegalUpdate({ ...uForm, id: uForm.id || slugId('news') });
       showToast('ok', 'Conteúdo jurídico publicado com sucesso.');
       setUForm(EMPTY_UPDATE);
+      setShowLinkInserter(false);
     } catch {
       showToast('err', 'Erro ao publicar atualização jurídica.');
     } finally {
@@ -851,6 +1004,7 @@ const AdminPanelInner: React.FC<AdminPanelInnerProps> = ({
               <PdfQuestionImporter
                 onClose={() => setShowPdfImport(false)}
                 onSuccess={(msg) => showToast('ok', msg)}
+                existingQuestions={questions}
                 saveQuestionsBatch={saveQuestionsBatch}
                 saveMockExam={saveMockExam}
                 saveCommentedExam={saveCommentedExam}
@@ -1076,83 +1230,196 @@ const AdminPanelInner: React.FC<AdminPanelInnerProps> = ({
               </form>
             )}
 
+            {duplicateAnalysis.extraDuplicateIds.length > 0 && (
+              <div className="rounded-xl border border-amber-300 bg-amber-50 p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                <div className="flex items-start gap-2.5">
+                  <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+                  <div className="text-xs text-amber-950 space-y-0.5">
+                    <p className="font-semibold">
+                      Identificadas {duplicateAnalysis.extraDuplicateIds.length} questão(ões) repetida(s) em{' '}
+                      {duplicateAnalysis.duplicateGroupCount} grupo(s) no banco.
+                    </p>
+                    <p className="text-amber-800">
+                      A limpeza automática mantém a versão mais completa de cada enunciado e exclui apenas as cópias extras.
+                    </p>
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowOnlyDuplicates((v) => !v);
+                      setQVisibleCount(50);
+                    }}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-semibold border cursor-pointer transition-colors ${
+                      showOnlyDuplicates
+                        ? 'bg-[#0B1B3A] text-white border-[#0B1B3A]'
+                        : 'bg-white text-amber-900 border-amber-300 hover:bg-amber-100'
+                    }`}
+                  >
+                    {showOnlyDuplicates
+                      ? 'Mostrar todas as questões'
+                      : `Ver apenas repetidas (${duplicateAnalysis.allDuplicateIds.size})`}
+                  </button>
+                  {confirmCleanDuplicates ? (
+                    <div className="inline-flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => void handleCleanExtraDuplicates()}
+                        className="px-3 py-1.5 rounded-lg bg-red-600 text-white text-xs font-semibold hover:bg-red-700 cursor-pointer disabled:opacity-50"
+                      >
+                        Confirmar limpeza ({duplicateAnalysis.extraDuplicateIds.length})
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmCleanDuplicates(false)}
+                        className="px-2.5 py-1.5 rounded-lg bg-white border border-slate-200 text-xs font-medium text-slate-600 hover:bg-slate-50 cursor-pointer"
+                      >
+                        Cancelar
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => setConfirmCleanDuplicates(true)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-600 text-white text-xs font-semibold hover:bg-amber-700 cursor-pointer disabled:opacity-50"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      Remover {duplicateAnalysis.extraDuplicateIds.length} repetida(s)
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div className="relative flex-1 max-w-sm">
                 <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
                 <input
                   type="text"
                   value={qSearch}
-                  onChange={(e) => setQSearch(e.target.value)}
-                  placeholder="Filtrar questões..."
+                  onChange={(e) => {
+                    setQSearch(e.target.value);
+                    setQVisibleCount(50);
+                  }}
+                  placeholder="Filtrar por disciplina, assunto, exame ou enunciado..."
                   className="w-full pl-9 pr-3 py-2 text-sm rounded-lg border border-slate-200"
                 />
               </div>
               <p className="text-xs font-mono text-slate-600 tabular-nums">
-                Exibindo <strong className="text-[#0B1B3A]">{filteredQuestions.length}</strong> de{' '}
-                <strong className="text-[#0B1B3A]">{questions.length}</strong> questões ({publishedQuestionsCount}{' '}
-                publicadas)
+                Exibindo <strong className="text-[#0B1B3A]">{Math.min(qVisibleCount, filteredQuestions.length)}</strong>{' '}
+                de <strong className="text-[#0B1B3A]">{filteredQuestions.length}</strong> filtradas ({questions.length}{' '}
+                no banco · {publishedQuestionsCount} publicadas)
               </p>
             </div>
 
             <div className="divide-y divide-slate-100">
-              {filteredQuestions.map((q) => (
-                <div key={q.id} className="py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                  <div className="min-w-0">
-                    <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
-                      <span className="font-semibold text-[#0B1B3A]">{q.discipline}</span>
-                      <span>·</span>
-                      <span>{q.subject}</span>
-                      <span>·</span>
-                      <span className="tabular-nums">{q.year}</span>
-                      <span>·</span>
-                      <span className={q.isFree ? 'text-emerald-700 font-medium' : 'text-[#B45309] font-medium'}>
-                        {q.isFree ? 'Gratuita' : 'Premium'}
-                      </span>
+              {filteredQuestions.slice(0, qVisibleCount).map((q) => {
+                const dupCount = duplicateAnalysis.groupSizeById.get(q.id) || 0;
+                const isExtraCopy = duplicateAnalysis.extraDuplicateSet.has(q.id);
+                return (
+                  <div
+                    key={q.id}
+                    className={`py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+                      isExtraCopy ? 'bg-amber-50/40 -mx-2 px-2 rounded-lg' : ''
+                    }`}
+                  >
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
+                        <span className="font-semibold text-[#0B1B3A]">{q.discipline}</span>
+                        <span>·</span>
+                        <span>{q.subject}</span>
+                        <span>·</span>
+                        <span className="tabular-nums">{q.year}</span>
+                        {q.examNumber && (
+                          <>
+                            <span>·</span>
+                            <span>{q.examNumber}</span>
+                          </>
+                        )}
+                        <span>·</span>
+                        <span className={q.isFree ? 'text-emerald-700 font-medium' : 'text-[#B45309] font-medium'}>
+                          {q.isFree ? 'Gratuita' : 'Premium'}
+                        </span>
+                        {dupCount > 1 && (
+                          <span
+                            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded font-semibold ${
+                              isExtraCopy
+                                ? 'bg-amber-200/80 text-amber-950'
+                                : 'bg-amber-100 text-amber-800'
+                            }`}
+                          >
+                            <AlertTriangle className="w-3 h-3" />
+                            {isExtraCopy ? `Cópia repetida (${dupCount}x)` : `Original (${dupCount}x no banco)`}
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-sm text-slate-700 truncate mt-1">{q.statement}</p>
                     </div>
-                    <p className="text-sm text-slate-700 truncate mt-1">{q.statement}</p>
-                  </div>
-                  <div className="flex items-center gap-2 shrink-0">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setQForm({ ...q });
-                        setShowQForm(true);
-                        setShowBulkImport(false);
-                      }}
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md border border-slate-200 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
-                    >
-                      <Edit3 className="w-3.5 h-3.5" />
-                      Editar
-                    </button>
-                    {confirmDeleteId === q.id ? (
+                    <div className="flex items-center gap-2 shrink-0">
                       <button
                         type="button"
-                        disabled={busy}
-                        onClick={async () => {
-                          setBusy(true);
-                          await deleteQuestion(q.id);
-                          setConfirmDeleteId(null);
-                          setBusy(false);
-                          showToast('ok', 'Questão removida do banco.');
+                        onClick={() => {
+                          setQForm({ ...q });
+                          setShowQForm(true);
+                          setShowBulkImport(false);
                         }}
-                        className="px-2.5 py-1.5 rounded-md bg-red-600 text-white text-xs font-semibold cursor-pointer"
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md border border-slate-200 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
                       >
-                        Confirmar exclusão
+                        <Edit3 className="w-3.5 h-3.5" />
+                        Editar
                       </button>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={() => setConfirmDeleteId(q.id)}
-                        className="p-1.5 rounded-md text-red-600 hover:bg-red-50 cursor-pointer"
-                        aria-label="Excluir questão"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
-                    )}
+                      {confirmDeleteId === q.id ? (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={async () => {
+                            setBusy(true);
+                            await deleteQuestion(q.id);
+                            setConfirmDeleteId(null);
+                            setBusy(false);
+                            showToast('ok', 'Questão removida do banco.');
+                          }}
+                          className="px-2.5 py-1.5 rounded-md bg-red-600 text-white text-xs font-semibold cursor-pointer"
+                        >
+                          Confirmar exclusão
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteId(q.id)}
+                          className="p-1.5 rounded-md text-red-600 hover:bg-red-50 cursor-pointer"
+                          aria-label="Excluir questão"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      )}
+                    </div>
                   </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
+
+            {filteredQuestions.length > qVisibleCount && (
+              <div className="flex items-center justify-center gap-3 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setQVisibleCount((c) => c + 50)}
+                  className="px-4 py-2 rounded-lg border border-slate-200 bg-white text-xs font-semibold text-[#0B1B3A] hover:bg-slate-50 cursor-pointer"
+                >
+                  Carregar +50 questões ({filteredQuestions.length - qVisibleCount} restantes)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setQVisibleCount(filteredQuestions.length)}
+                  className="px-3.5 py-2 rounded-lg text-xs font-semibold text-slate-600 hover:bg-slate-100 cursor-pointer"
+                >
+                  Exibir todas ({filteredQuestions.length})
+                </button>
+              </div>
+            )}
           </div>
         </div>
       )}
@@ -1199,6 +1466,7 @@ const AdminPanelInner: React.FC<AdminPanelInnerProps> = ({
               mode="simulado"
               onClose={() => setShowMockPdfImport(false)}
               onSuccess={(msg) => showToast('ok', msg)}
+              existingQuestions={questions}
               saveQuestionsBatch={saveQuestionsBatch}
               saveMockExam={saveMockExam}
               saveCommentedExam={saveCommentedExam}
@@ -1516,41 +1784,254 @@ const AdminPanelInner: React.FC<AdminPanelInnerProps> = ({
           )}
 
           <div className="divide-y divide-slate-100">
-            {commentedExams.map((ex) => (
-              <div key={ex.id} className="py-3.5 flex items-center justify-between gap-4">
-                <div>
-                  <p className="text-sm font-semibold text-[#0B1B3A]">{ex.title}</p>
-                  <p className="text-xs text-slate-500 mt-0.5">
-                    {ex.examEdition} ({ex.year}) · {ex.sourceAttribution}
-                  </p>
-                </div>
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
+            {commentedExams.map((ex) => {
+              const isOpen = expandedExamId === ex.id;
+              const linkedQuestions = matchQuestionsForCommentedExam(ex, questions);
+              return (
+                <div key={ex.id} className="py-3.5">
+                  <div
+                    role="button"
+                    tabIndex={0}
                     onClick={() => {
-                      setEForm({ ...ex });
-                      setShowEForm(true);
+                      setExpandedExamId(isOpen ? null : ex.id);
+                      setExpandedExamQId(null);
                     }}
-                    className="px-2.5 py-1.5 rounded-md border border-slate-200 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
-                  >
-                    Editar
-                  </button>
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      setBusy(true);
-                      await deleteCommentedExam(ex.id);
-                      setBusy(false);
-                      showToast('ok', 'Prova comentada excluída.');
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        setExpandedExamId(isOpen ? null : ex.id);
+                        setExpandedExamQId(null);
+                      }
                     }}
-                    className="p-1.5 rounded-md text-red-600 hover:bg-red-50 cursor-pointer"
-                    aria-label="Excluir prova"
+                    className={`flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-3 -mx-3 rounded-xl transition-colors cursor-pointer ${
+                      isOpen ? 'bg-slate-50 border border-slate-200' : 'hover:bg-slate-50/80'
+                    }`}
                   >
-                    <Trash2 className="w-4 h-4" />
-                  </button>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <p className="text-sm font-semibold text-[#0B1B3A]">{ex.title}</p>
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#0B1B3A]/10 text-[#0B1B3A] text-[11px] font-semibold">
+                          <BookOpen className="w-3 h-3" />
+                          {linkedQuestions.length} questão(ões) vinculada(s)
+                        </span>
+                        {!ex.published && (
+                          <span className="px-2 py-0.5 rounded bg-slate-200 text-slate-600 text-[11px] font-semibold">
+                            Rascunho
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-xs text-slate-500 mt-0.5">
+                        {ex.examEdition} ({ex.year}) · {ex.sourceAttribution}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#0B1B3A] px-2.5 py-1.5 rounded-md bg-white border border-slate-200">
+                        {isOpen ? (
+                          <>
+                            Fechar
+                            <ChevronUp className="w-3.5 h-3.5" />
+                          </>
+                        ) : (
+                          <>
+                            Abrir prova
+                            <ChevronDown className="w-3.5 h-3.5" />
+                          </>
+                        )}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setEForm({ ...ex });
+                          setShowEForm(true);
+                        }}
+                        className="px-2.5 py-1.5 rounded-md border border-slate-200 bg-white text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+                      >
+                        Editar
+                      </button>
+                      <button
+                        type="button"
+                        onClick={async (e) => {
+                          e.stopPropagation();
+                          setBusy(true);
+                          await deleteCommentedExam(ex.id);
+                          if (expandedExamId === ex.id) setExpandedExamId(null);
+                          setBusy(false);
+                          showToast('ok', 'Prova comentada excluída.');
+                        }}
+                        className="p-1.5 rounded-md text-red-600 hover:bg-red-50 cursor-pointer"
+                        aria-label="Excluir prova"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
+                  </div>
+
+                  {isOpen && (
+                    <div className="mt-3 rounded-xl border border-slate-200 bg-white p-5 space-y-4">
+                      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-3">
+                        <div className="space-y-1">
+                          <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
+                            <span className="font-semibold text-[#0B1B3A]">{ex.examType}</span>
+                            {ex.applicationDate && (
+                              <>
+                                <span>·</span>
+                                <span className="font-mono">Aplicação: {ex.applicationDate}</span>
+                              </>
+                            )}
+                          </div>
+                          {ex.summary && <p className="text-sm text-slate-700 leading-relaxed">{ex.summary}</p>}
+                        </div>
+                        {ex.pdfUrl && ex.pdfUrl.startsWith('https://') && (
+                          <a
+                            href={ex.pdfUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 text-xs font-semibold text-[#0B1B3A] hover:bg-slate-50 shrink-0"
+                          >
+                            Caderno oficial
+                            <ExternalLink className="w-3.5 h-3.5" />
+                          </a>
+                        )}
+                      </div>
+
+                      {ex.gabaritoNotes && (
+                        <div className="rounded-lg bg-slate-50 border border-slate-200 p-4">
+                          <p className="text-xs font-semibold text-[#0B1B3A] mb-2">
+                            Destaques do Gabarito Comentado
+                          </p>
+                          <SafeRichText content={ex.gabaritoNotes} />
+                        </div>
+                      )}
+
+                      <div className="space-y-2.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <p className="text-xs font-semibold text-[#0B1B3A]">
+                            Questões comentadas vinculadas a esta prova ({linkedQuestions.length})
+                          </p>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setActiveTab('questoes');
+                              setQSearch(ex.examEdition);
+                            }}
+                            className="text-xs font-semibold text-[#B45309] hover:underline cursor-pointer"
+                          >
+                            Ver no Banco de Questões →
+                          </button>
+                        </div>
+
+                        {linkedQuestions.length === 0 ? (
+                          <div className="rounded-lg border border-dashed border-slate-200 p-4 text-xs text-slate-500">
+                            Nenhuma questão vinculada automaticamente a <strong>{ex.examEdition}</strong> ainda. Ao
+                            importar o PDF desta prova na aba Questões (com o mesmo nome de edição), todas as questões
+                            aparecerão clicáveis aqui e na área do aluno.
+                          </div>
+                        ) : (
+                          <div className="max-h-[420px] overflow-y-auto divide-y divide-slate-100 border border-slate-200 rounded-lg">
+                            {linkedQuestions.map((q, idx) => {
+                              const isQOpen = expandedExamQId === q.id;
+                              return (
+                                <div key={q.id} className="bg-white">
+                                  <button
+                                    type="button"
+                                    onClick={() => setExpandedExamQId(isQOpen ? null : q.id)}
+                                    className="w-full px-3.5 py-2.5 text-left flex items-center justify-between gap-3 hover:bg-slate-50 cursor-pointer"
+                                  >
+                                    <div className="min-w-0 flex-1">
+                                      <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-500">
+                                        <span className="font-mono font-bold text-[#0B1B3A]">
+                                          #{String(idx + 1).padStart(2, '0')}
+                                        </span>
+                                        <span className="font-semibold text-[#0B1B3A]">{q.discipline}</span>
+                                        <span>·</span>
+                                        <span>{q.subject}</span>
+                                        <span>·</span>
+                                        <span className="font-mono font-semibold text-emerald-700">
+                                          Gabarito: {q.correctOption}
+                                        </span>
+                                      </div>
+                                      <p className="text-xs text-slate-700 truncate mt-0.5">{q.statement}</p>
+                                    </div>
+                                    {isQOpen ? (
+                                      <ChevronUp className="w-4 h-4 text-slate-400 shrink-0" />
+                                    ) : (
+                                      <ChevronDown className="w-4 h-4 text-slate-400 shrink-0" />
+                                    )}
+                                  </button>
+
+                                  {isQOpen && (
+                                    <div className="px-4 pb-4 pt-2 bg-slate-50/70 border-t border-slate-100 space-y-3">
+                                      <p className="text-xs text-slate-800 leading-relaxed whitespace-pre-line">
+                                        {q.statement}
+                                      </p>
+                                      <div className="space-y-1.5">
+                                        {q.alternatives.map((alt) => {
+                                          const isRight = alt.letter === q.correctOption;
+                                          return (
+                                            <div
+                                              key={alt.letter}
+                                              className={`px-3 py-2 rounded-lg border text-xs flex items-start gap-2 ${
+                                                isRight
+                                                  ? 'border-emerald-500 bg-emerald-50 text-emerald-950 font-medium'
+                                                  : 'border-slate-200 bg-white text-slate-700'
+                                              }`}
+                                            >
+                                              <span
+                                                className={`w-5 h-5 rounded text-[11px] font-bold flex items-center justify-center shrink-0 ${
+                                                  isRight
+                                                    ? 'bg-emerald-600 text-white'
+                                                    : 'bg-slate-100 text-slate-600'
+                                                }`}
+                                              >
+                                                {alt.letter}
+                                              </span>
+                                              <span className="leading-relaxed">{alt.text}</span>
+                                            </div>
+                                          );
+                                        })}
+                                      </div>
+                                      {q.explanation && (
+                                        <div className="rounded-lg bg-white border border-slate-200 p-3 text-xs text-slate-700 space-y-1">
+                                          <p className="font-semibold text-[#0B1B3A]">Comentário:</p>
+                                          <p className="leading-relaxed">{q.explanation}</p>
+                                          {(q.legalBasis || q.lawArticle) && (
+                                            <p className="text-[11px] text-slate-500 pt-1">
+                                              <strong>Base legal:</strong> {q.legalBasis}{' '}
+                                              {q.lawArticle ? `— ${q.lawArticle}` : ''}
+                                            </p>
+                                          )}
+                                        </div>
+                                      )}
+                                      <div className="flex justify-end">
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            setQForm({ ...q });
+                                            setShowQForm(true);
+                                            setShowPdfImport(false);
+                                            setShowBulkImport(false);
+                                            setActiveTab('questoes');
+                                          }}
+                                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 bg-white text-xs font-semibold text-[#0B1B3A] hover:bg-slate-100 cursor-pointer"
+                                        >
+                                          <Edit3 className="w-3.5 h-3.5" />
+                                          Editar esta questão
+                                        </button>
+                                      </div>
+                                    </div>
+                                  )}
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  )}
                 </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         </div>
       )}
@@ -1665,15 +2146,29 @@ const AdminPanelInner: React.FC<AdminPanelInnerProps> = ({
               </div>
             </div>
 
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">Resumo Executivo</label>
-              <input
-                type="text"
-                value={uForm.summary}
-                onChange={(e) => setUForm((p) => ({ ...p, summary: e.target.value }))}
-                className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"
-                required
-              />
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">Resumo Executivo</label>
+                <input
+                  type="text"
+                  value={uForm.summary}
+                  onChange={(e) => setUForm((p) => ({ ...p, summary: e.target.value }))}
+                  className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"
+                  required
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Link Oficial / Referência (URL opcional)
+                </label>
+                <input
+                  type="url"
+                  value={uForm.sourceUrl || ''}
+                  onChange={(e) => setUForm((p) => ({ ...p, sourceUrl: e.target.value }))}
+                  placeholder="https://www.oab.org.br/... ou https://portal.stf.jus.br/..."
+                  className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"
+                />
+              </div>
             </div>
 
             {editorMode !== 'preview' ? (
@@ -1714,15 +2209,73 @@ const AdminPanelInner: React.FC<AdminPanelInnerProps> = ({
                   >
                     Citação Legal
                   </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowLinkInserter((v) => !v)}
+                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded border text-xs font-semibold cursor-pointer transition-colors ${
+                      showLinkInserter
+                        ? 'bg-[#0B1B3A] text-white border-[#0B1B3A]'
+                        : 'border-[#EAB308] bg-[#FEFCE8] text-[#0B1B3A] hover:bg-[#FEF08A]'
+                    }`}
+                  >
+                    <Link2 className="w-3.5 h-3.5" />
+                    Inserir Link
+                  </button>
                 </div>
+
+                {showLinkInserter && (
+                  <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 flex flex-col sm:flex-row items-stretch sm:items-end gap-2.5">
+                    <div className="flex-1">
+                      <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                        Texto clicável do link
+                      </label>
+                      <input
+                        type="text"
+                        value={linkText}
+                        onChange={(e) => setLinkText(e.target.value)}
+                        placeholder="Ex.: Ler íntegra da Lei nº 14.365/2022"
+                        className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs"
+                      />
+                    </div>
+                    <div className="flex-1">
+                      <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                        Endereço URL (https://...)
+                      </label>
+                      <input
+                        type="url"
+                        value={linkUrl}
+                        onChange={(e) => setLinkUrl(e.target.value)}
+                        placeholder="https://www.planalto.gov.br/..."
+                        className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs"
+                      />
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={handleInsertLink}
+                        className="px-3 py-1.5 rounded-lg bg-[#0B1B3A] text-white text-xs font-semibold hover:bg-[#132952] cursor-pointer"
+                      >
+                        Inserir no texto
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setShowLinkInserter(false)}
+                        className="px-2.5 py-1.5 rounded-lg text-xs font-medium text-slate-600 hover:bg-slate-200 cursor-pointer"
+                      >
+                        Fechar
+                      </button>
+                    </div>
+                  </div>
+                )}
+
                 <textarea
                   rows={8}
                   value={uForm.contentBody}
                   onChange={(e) => setUForm((p) => ({ ...p, contentBody: e.target.value }))}
                   placeholder={
                     editorMode === 'html'
-                      ? '<h2>Impacto na Prova da OAB</h2>\n<p>Escreva o conteúdo estruturado aqui...</p>'
-                      : '## Impacto na Prova da OAB\n\nEscreva a análise jurídica e destaque artigos de lei...'
+                      ? '<h2>Impacto na Prova da OAB</h2>\n<p>Escreva o conteúdo estruturado e insira links com <a href="https://...">texto</a>...</p>'
+                      : '## Impacto na Prova da OAB\n\nEscreva a análise jurídica, cole URLs (https://...) ou clique em "Inserir Link"...'
                   }
                   className={`w-full rounded-lg border border-slate-200 p-3 text-sm ${
                     editorMode === 'html' ? 'font-mono text-xs bg-slate-950 text-slate-100' : 'bg-white'
@@ -1731,12 +2284,25 @@ const AdminPanelInner: React.FC<AdminPanelInnerProps> = ({
                 />
               </div>
             ) : (
-              <div className="rounded-lg border border-slate-200 bg-slate-50 p-5 space-y-2">
+              <div className="rounded-lg border border-slate-200 bg-slate-50 p-5 space-y-3">
                 <p className="text-xs font-semibold text-slate-500 uppercase">Pré-visualização segura</p>
                 <h3 className="font-editorial text-xl font-semibold text-[#0B1B3A]">
                   {uForm.title || 'Título da publicação'}
                 </h3>
                 <SafeRichText content={uForm.contentBody || 'Nenhum conteúdo redigido ainda.'} />
+                {uForm.sourceUrl && isSafeHttpsUrl(uForm.sourceUrl) && (
+                  <div className="pt-2 border-t border-slate-200">
+                    <a
+                      href={uForm.sourceUrl.trim()}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-[#0B1B3A] hover:bg-slate-100"
+                    >
+                      Acessar link oficial
+                      <ExternalLink className="w-3.5 h-3.5" />
+                    </a>
+                  </div>
+                )}
               </div>
             )}
 

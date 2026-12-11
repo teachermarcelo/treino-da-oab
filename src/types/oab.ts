@@ -178,6 +178,7 @@ export interface LegalUpdate {
   contentBody: string;
   legalBasis?: string;
   officialSource: string;
+  sourceUrl?: string;
   oabRelevance?: string;
   isImportant?: boolean;
   isFree: boolean;
