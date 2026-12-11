@@ -48,10 +48,13 @@ export default async function handler(req: ApiReq, res: ApiRes) {
     return;
   }
 
-  const body = (typeof req.body === 'string' ? JSON.parse(req.body) : req.body || {}) as {
-    paymentId?: string;
-    mode?: string;
-  };
+  let body: { paymentId?: string; mode?: string };
+  try {
+    body = (typeof req.body === 'string' ? JSON.parse(req.body) : req.body || {}) as typeof body;
+  } catch {
+    res.status(400).json({ error: 'Corpo da requisição JSON inválido.' });
+    return;
+  }
   const { paymentId, mode } = body;
 
   if (!paymentId || typeof paymentId !== 'string' || paymentId.length > 120) {

@@ -21,10 +21,13 @@ export default async function handler(req: ApiReq, res: ApiRes) {
   }
 
   const webhookSecret = process.env.MERCADOPAGO_WEBHOOK_SECRET?.trim();
-  const body = (typeof req.body === 'string' ? JSON.parse(req.body) : req.body || {}) as {
-    type?: string;
-    data?: { id?: string };
-  };
+  let body: { type?: string; data?: { id?: string } };
+  try {
+    body = (typeof req.body === 'string' ? JSON.parse(req.body) : req.body || {}) as typeof body;
+  } catch {
+    res.status(400).json({ error: 'Payload JSON inválido.' });
+    return;
+  }
 
   if (webhookSecret) {
     const xSignature = req.headers['x-signature'];

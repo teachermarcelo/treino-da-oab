@@ -441,10 +441,19 @@ export const OabDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
             loadedProfile.subscriptionEndsAt &&
             new Date(loadedProfile.subscriptionEndsAt).getTime() <= Date.now()
           ) {
+            const subRef = doc(db, 'subscriptions', user.uid);
+            const existingSubSnap = await getDoc(subRef);
             const batch = writeBatch(db);
-            batch.set(
-              doc(db, 'subscriptions', user.uid),
-              {
+            if (existingSubSnap.exists()) {
+              batch.update(subRef, {
+                plan: 'free',
+                status: 'expired',
+                amountBRL: 0,
+                endsAt: loadedProfile.subscriptionEndsAt,
+                updatedAt: serverTimestamp(),
+              });
+            } else {
+              batch.set(subRef, {
                 userId: user.uid,
                 userEmail: loadedProfile.email,
                 plan: 'free',
@@ -455,9 +464,8 @@ export const OabDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
                 endsAt: loadedProfile.subscriptionEndsAt,
                 createdAt: serverTimestamp(),
                 updatedAt: serverTimestamp(),
-              },
-              { merge: true },
-            );
+              });
+            }
             batch.update(userRef, {
               plan: 'free',
               subscriptionStatus: 'expired',
@@ -749,7 +757,15 @@ export const OabDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
             nextReviewDate: addDaysISO(new Date(), 1),
           };
           await setDoc(answerRef, {
-            ...created,
+            userId: created.userId,
+            questionId: created.questionId,
+            discipline: created.discipline,
+            subject: created.subject,
+            selectedOption: created.selectedOption,
+            isCorrect: created.isCorrect,
+            inErrorBook: created.inErrorBook,
+            reviewStage: created.reviewStage,
+            nextReviewDate: created.nextReviewDate,
             createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
           });
@@ -1163,7 +1179,11 @@ export const OabDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
     const batch = writeBatch(db);
     let count = 0;
 
-    CURATED_QUESTIONS.slice(0, 10).forEach((q) => {
+    const seedQuestions = CURATED_QUESTIONS.slice(0, 10);
+    const existingSnaps = await Promise.all(seedQuestions.map((q) => getDoc(doc(db, 'questions', q.id))));
+
+    seedQuestions.forEach((q, idx) => {
+      const existingSnap = existingSnaps[idx];
       batch.set(doc(db, 'questions', q.id), {
         discipline: q.discipline,
         subject: q.subject,
@@ -1187,8 +1207,8 @@ export const OabDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
         jurisprudence: q.jurisprudence || '',
         memoryTip: q.memoryTip || '',
         originReference: q.originReference || '',
-        version: q.version,
-        createdAt: serverTimestamp(),
+        version: existingSnap.exists() ? Number((existingSnap.data().version || 1) + 1) : q.version,
+        createdAt: existingSnap.exists() ? existingSnap.data().createdAt : serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
       count++;

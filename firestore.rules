@@ -25,7 +25,7 @@ service cloud.firestore {
       return request.auth != null &&
         exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
         get(/databases/$(database)/documents/users/$(request.auth.uid)).data.plan == 'premium' &&
-        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.subscriptionStatus == 'active' &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.subscriptionStatus in ['active', 'canceled'] &&
         get(/databases/$(database)/documents/users/$(request.auth.uid)).data.blocked == false;
     }
 
@@ -452,7 +452,8 @@ service cloud.firestore {
 
     // Subscriptions & Payments
     match /subscriptions/{subscriptionId} {
-      allow read: if isAdmin() || (request.auth != null && resource.data.userId == request.auth.uid);
+      allow get: if isAdmin() || (request.auth != null && (subscriptionId == request.auth.uid || (resource != null && resource.data.userId == request.auth.uid)));
+      allow list: if isAdmin() || (request.auth != null && resource.data.userId == request.auth.uid);
       allow create, update: if isVerified() &&
         isValidId(subscriptionId) &&
         request.resource.data.keys().hasAll([

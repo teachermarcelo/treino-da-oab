@@ -77,11 +77,17 @@ export default async function handler(req: ApiReq, res: ApiRes) {
     return;
   }
 
-  const body = (typeof req.body === 'string' ? JSON.parse(req.body) : req.body || {}) as {
+  let body: {
     message?: string;
     history?: Array<{ role: 'user' | 'model'; text: string }>;
     contextQuestion?: string;
   };
+  try {
+    body = (typeof req.body === 'string' ? JSON.parse(req.body) : req.body || {}) as typeof body;
+  } catch {
+    res.status(400).json({ error: 'Corpo da requisição JSON inválido.' });
+    return;
+  }
   const { message, history, contextQuestion } = body;
 
   if (!message || typeof message !== 'string' || message.trim().length < 2 || message.length > 3000) {
