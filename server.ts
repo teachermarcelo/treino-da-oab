@@ -97,6 +97,11 @@ function verifyEntitlement(token: string | undefined, expectedUid: string): Enti
 // In-memory daily rate limits for Professor OAB (per UID per day)
 const dailyAiUsage = new Map<string, { date: string; count: number }>();
 const verifiedServerEntitlements = new Map<string, EntitlementPayload>();
+const publicCheckoutRate = new Map<string, { windowStart: number; count: number }>();
+
+function emailReferenceHash(email: string): string {
+  return crypto.createHash('sha256').update(email.trim().toLowerCase()).digest('hex').slice(0, 12);
+}
 
 function getTodayKey(): string {
   return new Date().toISOString().slice(0, 10);
@@ -245,6 +250,110 @@ async function startServer() {
     });
   });
 
+  // Public Checkout Pro Preference (allows direct checkout from Landing Page before Google login)
+  app.post('/api/mercadopago/public-checkout', async (req: Request, res: Response) => {
+    const clientIp = req.ip || 'unknown';
+    const now = Date.now();
+    const rate = publicCheckoutRate.get(clientIp);
+    if (rate && now - rate.windowStart < 60_000 && rate.count >= 12) {
+      res.status(429).json({ error: 'Muitas tentativas de checkout. Aguarde um minuto e tente novamente.' });
+      return;
+    }
+    publicCheckoutRate.set(clientIp, {
+      windowStart: rate && now - rate.windowStart < 60_000 ? rate.windowStart : now,
+      count: rate && now - rate.windowStart < 60_000 ? rate.count + 1 : 1,
+    });
+
+    const { email, fullName } = (req.body || {}) as { email?: string; fullName?: string };
+    const cleanEmail = typeof email === 'string' ? email.trim().toLowerCase() : '';
+    const cleanName = typeof fullName === 'string' ? fullName.trim().slice(0, 120) : '';
+    if (!cleanEmail || cleanEmail.length > 160 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      res.status(400).json({ error: 'Informe um e-mail válido para vincular sua assinatura Premium.' });
+      return;
+    }
+
+    const mpToken = process.env.MERCADOPAGO_ACCESS_TOKEN;
+    const appUrl = (process.env.APP_URL || `${req.protocol}://${req.get('host')}`).replace(/\/$/, '');
+    const externalReference = `oab_guest_${emailReferenceHash(cleanEmail)}_${Date.now()}`;
+
+    if (mpToken) {
+      try {
+        const response = await fetch('https://api.mercadopago.com/checkout/preferences', {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${mpToken}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            items: [
+              {
+                id: 'treino-oab-premium-mensal',
+                title: 'TREINO DA OAB — Plano Premium Mensal',
+                description:
+                  'Acesso completo ao banco de questões comentadas, simulados, provas anteriores, plano 45/90/120 dias e Professor OAB.',
+                quantity: 1,
+                currency_id: 'BRL',
+                unit_price: 9.9,
+              },
+            ],
+            payer: {
+              email: cleanEmail,
+              ...(cleanName ? { name: cleanName } : {}),
+            },
+            external_reference: externalReference,
+            back_urls: {
+              success: `${appUrl}/?mp_status=approved&ref=${encodeURIComponent(externalReference)}`,
+              failure: `${appUrl}/?mp_status=failure`,
+              pending: `${appUrl}/?mp_status=pending`,
+            },
+            auto_return: 'approved',
+            notification_url: `${appUrl}/api/mercadopago/webhook`,
+            statement_descriptor: 'TREINO DA OAB',
+          }),
+        });
+
+        if (!response.ok) {
+          const errText = await response.text();
+          console.error('Mercado Pago public preference error:', response.status, errText);
+          res.status(502).json({
+            error: 'Não foi possível gerar o link de checkout no Mercado Pago agora.',
+          });
+          return;
+        }
+
+        const data = (await response.json()) as {
+          id: string;
+          init_point: string;
+          sandbox_init_point?: string;
+        };
+
+        res.json({
+          mode: 'live',
+          preferenceId: data.id,
+          initPoint: data.init_point,
+          sandboxInitPoint: data.sandbox_init_point,
+          externalReference,
+          amountBRL: 9.9,
+        });
+        return;
+      } catch (err) {
+        console.error('Mercado Pago public checkout request failed:', err);
+        res.status(502).json({ error: 'Falha de comunicação com o Mercado Pago.' });
+        return;
+      }
+    }
+
+    const sandboxSessionId = `MP_SANDBOX_${crypto.randomBytes(8).toString('hex').toUpperCase()}`;
+    res.json({
+      mode: 'sandbox',
+      preferenceId: sandboxSessionId,
+      externalReference,
+      amountBRL: 9.9,
+      message:
+        'Modo de demonstração Mercado Pago ativo. Configure MERCADOPAGO_ACCESS_TOKEN nos Segredos para abrir o checkout oficial.',
+    });
+  });
+
   // Verify Mercado Pago Payment & issue server-signed Premium entitlement
   app.post('/api/mercadopago/verify-payment', requireAuth, async (req: AuthRequest, res: Response) => {
     const uid = req.user!.uid;
@@ -273,11 +382,19 @@ async function startServer() {
           status?: string;
           transaction_amount?: number;
           external_reference?: string;
+          payer?: { email?: string };
         };
+        const userEmail = (req.user?.email || '').trim().toLowerCase();
+        const matchesUserUid = Boolean(payment.external_reference?.startsWith(`oab_premium_${uid}_`));
+        const matchesGuestEmail = Boolean(
+          userEmail &&
+            (payment.external_reference?.startsWith(`oab_guest_${emailReferenceHash(userEmail)}_`) ||
+              payment.payer?.email?.trim().toLowerCase() === userEmail),
+        );
         if (
           payment.status !== 'approved' ||
           (payment.transaction_amount ?? 0) < 9.9 ||
-          !payment.external_reference?.startsWith(`oab_premium_${uid}_`)
+          (!matchesUserUid && !matchesGuestEmail)
         ) {
           res.status(402).json({ error: `Pagamento não confirmado para esta conta (${payment.status || 'pendente'}).` });
           return;

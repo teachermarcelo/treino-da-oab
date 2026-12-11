@@ -17,6 +17,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { BrandMark } from './BrandMark';
+import { CheckoutModal } from './CheckoutModal';
 import { PWAInstallButton } from './PWAInstallButton';
 import { ThemeToggle } from './ThemeToggle';
 import { useOabData } from '../context/OabDataContext';
@@ -87,6 +88,9 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onStartFree, onStartPr
   const sampleQuestion = questions.find((q) => q.isFree) || questions[0];
   const [selectedSample, setSelectedSample] = useState<'A' | 'B' | 'C' | 'D' | null>(null);
   const [heroImgErr, setHeroImgErr] = useState(false);
+  const [checkoutOpen, setCheckoutOpen] = useState(false);
+
+  const openDirectCheckout = () => setCheckoutOpen(true);
 
   const daysUntilExam = Math.max(
     0,
@@ -193,7 +197,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onStartFree, onStartPr
                 </button>
                 <button
                   type="button"
-                  onClick={onStartPremium}
+                  onClick={openDirectCheckout}
                   className="inline-flex items-center gap-2.5 px-4 py-2.5 rounded-xl bg-[#0B1B3A] dark:bg-[#0B1B3A]/85 border-2 border-[#E5B84B] text-white hover:bg-[#132952] transition-colors cursor-pointer text-left"
                 >
                   <Crown className="w-5 h-5 text-[#F5C443] shrink-0" />
@@ -391,7 +395,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onStartFree, onStartPr
 
               <button
                 type="button"
-                onClick={onStartPremium}
+                onClick={openDirectCheckout}
                 className="w-full py-3.5 rounded-xl bg-gradient-to-b from-[#FAD04C] to-[#E2AD1E] text-[#07142B] font-extrabold text-sm hover:brightness-105 transition-all inline-flex items-center justify-center gap-2 cursor-pointer shadow-md"
               >
                 Quero o Plano Premium
@@ -588,7 +592,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onStartFree, onStartPr
             </div>
             <button
               type="button"
-              onClick={onStartPremium}
+              onClick={openDirectCheckout}
               className="w-full py-3.5 rounded-xl bg-gradient-to-b from-[#FAD04C] to-[#E2AD1E] text-[#07142B] font-extrabold text-sm hover:brightness-105 transition-all cursor-pointer"
             >
               Quero acesso completo por R$ 9,90/mês
@@ -678,6 +682,12 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onStartFree, onStartPr
           </div>
         </div>
       </footer>
+
+      <CheckoutModal
+        open={checkoutOpen}
+        onClose={() => setCheckoutOpen(false)}
+        onLoginExisting={onStartPremium}
+      />
     </div>
   );
 };

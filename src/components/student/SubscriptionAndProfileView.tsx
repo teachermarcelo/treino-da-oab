@@ -40,7 +40,26 @@ export const SubscriptionView: React.FC = () => {
         if (d) setMpStatus({ mode: d.mode, configured: d.configured });
       })
       .catch(() => {});
-  }, []);
+
+    // Auto-verify payment returned by Mercado Pago back_urls
+    const params = new URLSearchParams(window.location.search);
+    const returnedPaymentId = params.get('payment_id') || params.get('collection_id');
+    const mpStatusParam = params.get('mp_status') || params.get('status') || params.get('collection_status');
+    if (returnedPaymentId && mpStatusParam === 'approved' && !isPremiumActive) {
+      setLivePaymentId(returnedPaymentId);
+      void activatePremiumSubscription(returnedPaymentId, 'live').then((res) => {
+        if (res.ok) {
+          setNotice({
+            type: 'ok',
+            text: 'Pagamento aprovado pelo Mercado Pago! Seu Plano Premium já está ativo por 30 dias.',
+          });
+          window.history.replaceState({}, '', window.location.pathname);
+        } else if (res.error) {
+          setNotice({ type: 'err', text: res.error });
+        }
+      });
+    }
+  }, [activatePremiumSubscription, isPremiumActive]);
 
   const handleCreateCheckout = async () => {
     setBusy(true);
@@ -53,6 +72,17 @@ export const SubscriptionView: React.FC = () => {
         return;
       }
       setCheckoutData(data);
+      if (data.mode === 'live' && data.initPoint) {
+        let isTopLevel = false;
+        try {
+          isTopLevel = window.self === window.top;
+        } catch {
+          isTopLevel = false;
+        }
+        if (isTopLevel) {
+          window.location.assign(data.initPoint);
+        }
+      }
     } catch {
       setNotice({ type: 'err', text: 'Falha de comunicação ao iniciar o pagamento.' });
     } finally {
