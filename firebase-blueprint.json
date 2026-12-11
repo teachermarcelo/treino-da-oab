@@ -1,0 +1,326 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Perfil privado do estudante ou administrador, plano atual, metas e métricas de gamificação.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "maxLength": 120 },
+        "email": { "type": "string", "format": "email", "maxLength": 160 },
+        "photoURL": { "type": "string", "maxLength": 500 },
+        "role": { "type": "string", "enum": ["student", "admin"] },
+        "plan": { "type": "string", "enum": ["free", "premium"] },
+        "subscriptionStatus": { "type": "string", "enum": ["none", "active", "canceled", "expired"] },
+        "subscriptionEndsAt": { "type": "string", "maxLength": 64 },
+        "dailyGoal": { "type": "number" },
+        "streakDays": { "type": "number" },
+        "lastStudyDate": { "type": "string", "maxLength": 20 },
+        "xpPoints": { "type": "number" },
+        "totalAnswered": { "type": "number" },
+        "totalCorrect": { "type": "number" },
+        "examTargetDate": { "type": "string", "maxLength": 20 },
+        "blocked": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "email", "role", "plan", "subscriptionStatus", "dailyGoal", "streakDays", "xpPoints", "totalAnswered", "totalCorrect", "createdAt", "updatedAt"]
+    },
+    "Question": {
+      "title": "Question",
+      "description": "Questão de múltipla escolha da Primeira Fase da OAB com gabarito comentado e fundamentação.",
+      "type": "object",
+      "properties": {
+        "discipline": { "type": "string", "maxLength": 80 },
+        "subject": { "type": "string", "maxLength": 140 },
+        "subsubject": { "type": "string", "maxLength": 140 },
+        "board": { "type": "string", "maxLength": 40 },
+        "examNumber": { "type": "string", "maxLength": 40 },
+        "year": { "type": "number" },
+        "difficulty": { "type": "string", "enum": ["facil", "media", "dificil"] },
+        "questionType": { "type": "string", "maxLength": 60 },
+        "reviewStatus": { "type": "string", "enum": ["revisada", "pendente", "atualizada"] },
+        "isFree": { "type": "boolean" },
+        "isDemo": { "type": "boolean" },
+        "published": { "type": "boolean" },
+        "statement": { "type": "string", "maxLength": 4000 },
+        "alternatives": { "type": "array" },
+        "correctOption": { "type": "string", "enum": ["A", "B", "C", "D"] },
+        "explanation": { "type": "string", "maxLength": 4000 },
+        "wrongAlternativesAnalysis": { "type": "string", "maxLength": 3000 },
+        "legalBasis": { "type": "string", "maxLength": 1000 },
+        "lawArticle": { "type": "string", "maxLength": 300 },
+        "jurisprudence": { "type": "string", "maxLength": 1000 },
+        "memoryTip": { "type": "string", "maxLength": 800 },
+        "originReference": { "type": "string", "maxLength": 200 },
+        "version": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["discipline", "subject", "board", "year", "difficulty", "isFree", "published", "statement", "alternatives", "correctOption", "explanation", "legalBasis", "lawArticle", "version", "createdAt", "updatedAt"]
+    },
+    "StudentAnswer": {
+      "title": "StudentAnswer",
+      "description": "Registro de resposta de um estudante a uma questão, incluindo controle de caderno de erros e revisão espaçada.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "questionId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "discipline": { "type": "string", "maxLength": 80 },
+        "subject": { "type": "string", "maxLength": 140 },
+        "selectedOption": { "type": "string", "enum": ["A", "B", "C", "D"] },
+        "isCorrect": { "type": "boolean" },
+        "inErrorBook": { "type": "boolean" },
+        "reviewStage": { "type": "number" },
+        "nextReviewDate": { "type": "string", "maxLength": 20 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "questionId", "discipline", "subject", "selectedOption", "isCorrect", "inErrorBook", "reviewStage", "createdAt", "updatedAt"]
+    },
+    "FavoriteQuestion": {
+      "title": "FavoriteQuestion",
+      "description": "Questão favoritada pelo estudante para revisão rápida.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "questionId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "discipline": { "type": "string", "maxLength": 80 },
+        "subject": { "type": "string", "maxLength": 140 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "questionId", "discipline", "subject", "createdAt"]
+    },
+    "MockExam": {
+      "title": "MockExam",
+      "description": "Modelo de simulado oficial, inédito ou temático configurado pelo administrador.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "maxLength": 180 },
+        "category": { "type": "string", "enum": ["official", "inedito", "etica"] },
+        "examEdition": { "type": "string", "maxLength": 60 },
+        "year": { "type": "number" },
+        "durationMinutes": { "type": "number" },
+        "questionIds": { "type": "array" },
+        "isFree": { "type": "boolean" },
+        "published": { "type": "boolean" },
+        "version": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "category", "durationMinutes", "questionIds", "isFree", "published", "version", "createdAt", "updatedAt"]
+    },
+    "MockAttempt": {
+      "title": "MockAttempt",
+      "description": "Tentativa de simulado realizada por um estudante com nota, acertos e resultado por disciplina.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "mockId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "maxLength": 180 },
+        "mode": { "type": "string", "maxLength": 40 },
+        "status": { "type": "string", "enum": ["in_progress", "completed"] },
+        "totalQuestions": { "type": "number" },
+        "correctCount": { "type": "number" },
+        "wrongCount": { "type": "number" },
+        "scorePercent": { "type": "number" },
+        "durationSeconds": { "type": "number" },
+        "disciplineStats": { "type": "object" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "mockId", "title", "mode", "status", "totalQuestions", "correctCount", "wrongCount", "scorePercent", "durationSeconds", "createdAt", "updatedAt"]
+    },
+    "CommentedExam": {
+      "title": "CommentedExam",
+      "description": "Prova anterior da OAB comentada com fonte oficial e licença.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "maxLength": 180 },
+        "examEdition": { "type": "string", "maxLength": 60 },
+        "year": { "type": "number" },
+        "examType": { "type": "string", "maxLength": 60 },
+        "applicationDate": { "type": "string", "maxLength": 20 },
+        "pdfUrl": { "type": "string", "maxLength": 500 },
+        "sourceAttribution": { "type": "string", "maxLength": 240 },
+        "licenseNote": { "type": "string", "maxLength": 400 },
+        "summary": { "type": "string", "maxLength": 2000 },
+        "gabaritoNotes": { "type": "string", "maxLength": 4000 },
+        "published": { "type": "boolean" },
+        "version": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "examEdition", "year", "examType", "sourceAttribution", "published", "version", "createdAt", "updatedAt"]
+    },
+    "StudyPlan": {
+      "title": "StudyPlan",
+      "description": "Plano de aprovação de 45, 90 ou 120 dias gerado para o estudante.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "modality": { "type": "number", "enum": [45, 90, 120] },
+        "hoursPerDay": { "type": "number" },
+        "examDate": { "type": "string", "maxLength": 20 },
+        "completedTasks": { "type": "number" },
+        "totalTasks": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "modality", "hoursPerDay", "examDate", "completedTasks", "totalTasks", "createdAt", "updatedAt"]
+    },
+    "StudyTask": {
+      "title": "StudyTask",
+      "description": "Tarefa diária do cronograma de estudos do aluno.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "planId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "dayNumber": { "type": "number" },
+        "scheduledDate": { "type": "string", "maxLength": 20 },
+        "discipline": { "type": "string", "maxLength": 80 },
+        "theoryTopic": { "type": "string", "maxLength": 240 },
+        "legislationReading": { "type": "string", "maxLength": 240 },
+        "questionsTarget": { "type": "number" },
+        "reviewTopic": { "type": "string", "maxLength": 240 },
+        "practicalActivity": { "type": "string", "maxLength": 240 },
+        "completed": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "planId", "dayNumber", "scheduledDate", "discipline", "theoryTopic", "legislationReading", "questionsTarget", "completed", "createdAt", "updatedAt"]
+    },
+    "LegalUpdate": {
+      "title": "LegalUpdate",
+      "description": "Notícia, atualização legislativa, jurisprudência ou artigo jurídico com validação editorial.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "maxLength": 220 },
+        "category": { "type": "string", "enum": ["legislacao", "jurisprudencia", "polemicos", "artigos", "estatuto_oab"] },
+        "legalStatus": { "type": "string", "enum": ["vigente", "provisoria", "superada"] },
+        "legalUpdatedAt": { "type": "string", "maxLength": 20 },
+        "summary": { "type": "string", "maxLength": 800 },
+        "contentBody": { "type": "string", "maxLength": 16000 },
+        "legalBasis": { "type": "string", "maxLength": 800 },
+        "officialSource": { "type": "string", "maxLength": 240 },
+        "oabRelevance": { "type": "string", "maxLength": 800 },
+        "isImportant": { "type": "boolean" },
+        "isFree": { "type": "boolean" },
+        "published": { "type": "boolean" },
+        "version": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "category", "legalStatus", "summary", "contentBody", "officialSource", "isFree", "published", "version", "createdAt", "updatedAt"]
+    },
+    "OabCalendarEdition": {
+      "title": "OabCalendarEdition",
+      "description": "Calendário oficial de edição do Exame de Ordem da OAB/FGV.",
+      "type": "object",
+      "properties": {
+        "editionName": { "type": "string", "maxLength": 140 },
+        "editionNumber": { "type": "number" },
+        "editalDate": { "type": "string", "maxLength": 20 },
+        "registrationStart": { "type": "string", "maxLength": 20 },
+        "registrationEnd": { "type": "string", "maxLength": 20 },
+        "firstPhaseDate": { "type": "string", "maxLength": 20 },
+        "gabaritoDate": { "type": "string", "maxLength": 20 },
+        "preliminaryResultDate": { "type": "string", "maxLength": 20 },
+        "appealsDeadline": { "type": "string", "maxLength": 40 },
+        "finalResultDate": { "type": "string", "maxLength": 20 },
+        "officialSourceUrl": { "type": "string", "maxLength": 300 },
+        "isFeatured": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["editionName", "editionNumber", "firstPhaseDate", "officialSourceUrl", "isFeatured", "updatedAt"]
+    },
+    "SubscriptionRecord": {
+      "title": "SubscriptionRecord",
+      "description": "Assinatura Premium e registro de pagamento Mercado Pago.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userEmail": { "type": "string", "format": "email", "maxLength": 160 },
+        "plan": { "type": "string", "enum": ["free", "premium"] },
+        "status": { "type": "string", "enum": ["active", "canceled", "expired", "pending"] },
+        "provider": { "type": "string", "maxLength": 40 },
+        "paymentId": { "type": "string", "maxLength": 120 },
+        "amountBRL": { "type": "number" },
+        "startsAt": { "type": "string", "maxLength": 64 },
+        "endsAt": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "userEmail", "plan", "status", "provider", "amountBRL", "startsAt", "endsAt", "createdAt", "updatedAt"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Log de auditoria de operações administrativas.",
+      "type": "object",
+      "properties": {
+        "actorUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "actorEmail": { "type": "string", "maxLength": 160 },
+        "action": { "type": "string", "maxLength": 120 },
+        "entityType": { "type": "string", "maxLength": 80 },
+        "entityId": { "type": "string", "maxLength": 128 },
+        "details": { "type": "string", "maxLength": 1000 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["actorUid", "actorEmail", "action", "entityType", "entityId", "details", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Perfis privados de usuários com isolamento estrito de PII e proteção de função."
+    },
+    "/users/{userId}/answers/{answerId}": {
+      "schema": { "$ref": "#/entities/StudentAnswer" },
+      "description": "Histórico de respostas, caderno de erros e revisão espaçada do estudante."
+    },
+    "/users/{userId}/favorites/{favoriteId}": {
+      "schema": { "$ref": "#/entities/FavoriteQuestion" },
+      "description": "Questões favoritadas pelo estudante."
+    },
+    "/users/{userId}/mockAttempts/{attemptId}": {
+      "schema": { "$ref": "#/entities/MockAttempt" },
+      "description": "Tentativas de simulados do estudante com trava terminal após conclusão."
+    },
+    "/users/{userId}/studyPlans/{planId}": {
+      "schema": { "$ref": "#/entities/StudyPlan" },
+      "description": "Planos de estudo inteligentes (45, 90, 120 dias) do estudante."
+    },
+    "/users/{userId}/studyTasks/{taskId}": {
+      "schema": { "$ref": "#/entities/StudyTask" },
+      "description": "Atividades diárias do cronograma do estudante."
+    },
+    "/questions/{questionId}": {
+      "schema": { "$ref": "#/entities/Question" },
+      "description": "Banco de questões da Primeira Fase da OAB com controle de acesso Gratuito vs Premium."
+    },
+    "/mockExams/{mockId}": {
+      "schema": { "$ref": "#/entities/MockExam" },
+      "description": "Modelos de simulados cadastrados pela administração."
+    },
+    "/commentedExams/{examId}": {
+      "schema": { "$ref": "#/entities/CommentedExam" },
+      "description": "Provas anteriores comentadas (exclusivas para Premium e Admin)."
+    },
+    "/legalUpdates/{updateId}": {
+      "schema": { "$ref": "#/entities/LegalUpdate" },
+      "description": "Atualizações jurídicas, legislação, jurisprudência e artigos."
+    },
+    "/oabCalendar/{editionId}": {
+      "schema": { "$ref": "#/entities/OabCalendarEdition" },
+      "description": "Calendário oficial do Exame de Ordem OAB/FGV."
+    },
+    "/subscriptions/{subscriptionId}": {
+      "schema": { "$ref": "#/entities/SubscriptionRecord" },
+      "description": "Registros de assinaturas Premium e pagamentos Mercado Pago."
+    },
+    "/auditLogs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Auditoria administrativa acessível apenas a administradores."
+    }
+  }
+}

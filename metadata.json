@@ -1,0 +1,8 @@
+{
+  "name": "TREINO DA OAB",
+  "description": "Plataforma educacional completa para preparação na Primeira Fase do Exame de Ordem da OAB com questões comentadas, simulados, plano inteligente, atualizações jurídicas e Professor OAB com IA.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

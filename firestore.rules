@@ -1,0 +1,663 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Default-Deny Safety Net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Core Primitives
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isVerified() && (
+        request.auth.token.email == 'marcellospropaganda@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isPremiumActive() {
+      return isSignedIn() &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.plan == 'premium' &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.subscriptionStatus == 'active' &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.blocked == false;
+    }
+
+    function isNonEmptyString(val, maxLen) {
+      return val is string && val.size() >= 1 && val.size() <= maxLen;
+    }
+
+    function isOptionalString(data, key, maxLen) {
+      return !(key in data) || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    // Entity Validation Blueprints (synchronized with firebase-blueprint.json)
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll([
+          'uid', 'displayName', 'email', 'role', 'plan', 'subscriptionStatus',
+          'dailyGoal', 'streakDays', 'xpPoints', 'totalAnswered', 'totalCorrect',
+          'blocked', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid', 'displayName', 'email', 'photoURL', 'role', 'plan', 'subscriptionStatus',
+          'subscriptionEndsAt', 'dailyGoal', 'streakDays', 'lastStudyDate', 'xpPoints',
+          'totalAnswered', 'totalCorrect', 'examTargetDate', 'blocked', 'createdAt', 'updatedAt'
+        ]) &&
+        data.uid == userId &&
+        isValidId(data.uid) &&
+        isNonEmptyString(data.displayName, 120) &&
+        isNonEmptyString(data.email, 160) &&
+        isOptionalString(data, 'photoURL', 500) &&
+        data.role in ['student', 'admin'] &&
+        data.plan in ['free', 'premium'] &&
+        data.subscriptionStatus in ['none', 'active', 'canceled', 'expired'] &&
+        isOptionalString(data, 'subscriptionEndsAt', 64) &&
+        data.dailyGoal is number && data.dailyGoal >= 1 && data.dailyGoal <= 300 &&
+        data.streakDays is number && data.streakDays >= 0 && data.streakDays <= 3650 &&
+        isOptionalString(data, 'lastStudyDate', 20) &&
+        data.xpPoints is number && data.xpPoints >= 0 && data.xpPoints <= 10000000 &&
+        data.totalAnswered is number && data.totalAnswered >= 0 && data.totalAnswered <= 1000000 &&
+        data.totalCorrect is number && data.totalCorrect >= 0 && data.totalCorrect <= data.totalAnswered &&
+        isOptionalString(data, 'examTargetDate', 20) &&
+        data.blocked is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidQuestion(data) {
+      return data.keys().hasAll([
+          'discipline', 'subject', 'board', 'year', 'difficulty', 'isFree', 'published',
+          'statement', 'alternatives', 'correctOption', 'explanation', 'legalBasis',
+          'lawArticle', 'version', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'discipline', 'subject', 'subsubject', 'board', 'examNumber', 'year',
+          'difficulty', 'questionType', 'reviewStatus', 'isFree', 'isDemo', 'published',
+          'statement', 'alternatives', 'correctOption', 'explanation', 'wrongAlternativesAnalysis',
+          'legalBasis', 'lawArticle', 'jurisprudence', 'memoryTip', 'originReference',
+          'version', 'createdAt', 'updatedAt'
+        ]) &&
+        isNonEmptyString(data.discipline, 80) &&
+        isNonEmptyString(data.subject, 140) &&
+        isOptionalString(data, 'subsubject', 140) &&
+        isNonEmptyString(data.board, 40) &&
+        isOptionalString(data, 'examNumber', 40) &&
+        data.year is number && data.year >= 2000 && data.year <= 2035 &&
+        data.difficulty in ['facil', 'media', 'dificil'] &&
+        isOptionalString(data, 'questionType', 60) &&
+        (!('reviewStatus' in data) || data.reviewStatus in ['revisada', 'pendente', 'atualizada']) &&
+        data.isFree is bool &&
+        (!('isDemo' in data) || data.isDemo is bool) &&
+        data.published is bool &&
+        isNonEmptyString(data.statement, 4000) &&
+        data.alternatives is list && data.alternatives.size() == 4 && data.alternatives[0] is map &&
+        data.correctOption in ['A', 'B', 'C', 'D'] &&
+        isNonEmptyString(data.explanation, 4000) &&
+        isOptionalString(data, 'wrongAlternativesAnalysis', 3000) &&
+        isNonEmptyString(data.legalBasis, 1000) &&
+        isNonEmptyString(data.lawArticle, 300) &&
+        isOptionalString(data, 'jurisprudence', 1000) &&
+        isOptionalString(data, 'memoryTip', 800) &&
+        isOptionalString(data, 'originReference', 200) &&
+        data.version is number && data.version >= 1 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidStudentAnswer(data, userId) {
+      return data.keys().hasAll([
+          'userId', 'questionId', 'discipline', 'subject', 'selectedOption',
+          'isCorrect', 'inErrorBook', 'reviewStage', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'userId', 'questionId', 'discipline', 'subject', 'selectedOption',
+          'isCorrect', 'inErrorBook', 'reviewStage', 'nextReviewDate', 'createdAt', 'updatedAt'
+        ]) &&
+        data.userId == userId &&
+        isValidId(data.questionId) &&
+        isNonEmptyString(data.discipline, 80) &&
+        isNonEmptyString(data.subject, 140) &&
+        data.selectedOption in ['A', 'B', 'C', 'D'] &&
+        data.isCorrect is bool &&
+        data.inErrorBook is bool &&
+        data.reviewStage is number && data.reviewStage >= 0 && data.reviewStage <= 5 &&
+        isOptionalString(data, 'nextReviewDate', 20) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidFavorite(data, userId) {
+      return data.keys().hasAll(['userId', 'questionId', 'discipline', 'subject', 'createdAt']) &&
+        data.keys().hasOnly(['userId', 'questionId', 'discipline', 'subject', 'createdAt']) &&
+        data.userId == userId &&
+        isValidId(data.questionId) &&
+        isNonEmptyString(data.discipline, 80) &&
+        isNonEmptyString(data.subject, 140) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidMockExam(data) {
+      return data.keys().hasAll([
+          'title', 'category', 'durationMinutes', 'questionIds', 'isFree',
+          'published', 'version', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'title', 'category', 'examEdition', 'year', 'durationMinutes', 'questionIds',
+          'isFree', 'published', 'version', 'createdAt', 'updatedAt'
+        ]) &&
+        isNonEmptyString(data.title, 180) &&
+        data.category in ['official', 'inedito', 'etica'] &&
+        isOptionalString(data, 'examEdition', 60) &&
+        (!('year' in data) || (data.year is number && data.year >= 2000 && data.year <= 2035)) &&
+        data.durationMinutes is number && data.durationMinutes >= 5 && data.durationMinutes <= 360 &&
+        data.questionIds is list && data.questionIds.size() >= 1 && data.questionIds.size() <= 100 && data.questionIds[0] is string &&
+        data.isFree is bool &&
+        data.published is bool &&
+        data.version is number && data.version >= 1 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidMockAttempt(data, userId) {
+      return data.keys().hasAll([
+          'userId', 'mockId', 'title', 'mode', 'status', 'totalQuestions',
+          'correctCount', 'wrongCount', 'scorePercent', 'durationSeconds', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'userId', 'mockId', 'title', 'mode', 'status', 'totalQuestions',
+          'correctCount', 'wrongCount', 'scorePercent', 'durationSeconds', 'disciplineStats',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.userId == userId &&
+        isValidId(data.mockId) &&
+        isNonEmptyString(data.title, 180) &&
+        isNonEmptyString(data.mode, 40) &&
+        data.status in ['in_progress', 'completed'] &&
+        data.totalQuestions is number && data.totalQuestions >= 1 && data.totalQuestions <= 100 &&
+        data.correctCount is number && data.correctCount >= 0 && data.correctCount <= data.totalQuestions &&
+        data.wrongCount is number && data.wrongCount >= 0 && data.wrongCount <= data.totalQuestions &&
+        data.scorePercent is number && data.scorePercent >= 0 && data.scorePercent <= 100 &&
+        data.durationSeconds is number && data.durationSeconds >= 0 && data.durationSeconds <= 36000 &&
+        (!('disciplineStats' in data) || data.disciplineStats is map) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidCommentedExam(data) {
+      return data.keys().hasAll([
+          'title', 'examEdition', 'year', 'examType', 'sourceAttribution',
+          'published', 'version', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'title', 'examEdition', 'year', 'examType', 'applicationDate', 'pdfUrl',
+          'sourceAttribution', 'licenseNote', 'summary', 'gabaritoNotes',
+          'published', 'version', 'createdAt', 'updatedAt'
+        ]) &&
+        isNonEmptyString(data.title, 180) &&
+        isNonEmptyString(data.examEdition, 60) &&
+        data.year is number && data.year >= 2000 && data.year <= 2035 &&
+        isNonEmptyString(data.examType, 60) &&
+        isOptionalString(data, 'applicationDate', 20) &&
+        isOptionalString(data, 'pdfUrl', 500) &&
+        isNonEmptyString(data.sourceAttribution, 240) &&
+        isOptionalString(data, 'licenseNote', 400) &&
+        isOptionalString(data, 'summary', 2000) &&
+        isOptionalString(data, 'gabaritoNotes', 4000) &&
+        data.published is bool &&
+        data.version is number && data.version >= 1 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidStudyPlan(data, userId) {
+      return data.keys().hasAll([
+          'userId', 'modality', 'hoursPerDay', 'examDate', 'completedTasks', 'totalTasks', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'userId', 'modality', 'hoursPerDay', 'examDate', 'completedTasks', 'totalTasks', 'createdAt', 'updatedAt'
+        ]) &&
+        data.userId == userId &&
+        data.modality in [45, 90, 120] &&
+        data.hoursPerDay is number && data.hoursPerDay >= 1 && data.hoursPerDay <= 14 &&
+        isNonEmptyString(data.examDate, 20) &&
+        data.completedTasks is number && data.completedTasks >= 0 &&
+        data.totalTasks is number && data.totalTasks >= 1 && data.totalTasks <= 200 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidStudyTask(data, userId) {
+      return data.keys().hasAll([
+          'userId', 'planId', 'dayNumber', 'scheduledDate', 'discipline',
+          'theoryTopic', 'legislationReading', 'questionsTarget', 'completed', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'userId', 'planId', 'dayNumber', 'scheduledDate', 'discipline',
+          'theoryTopic', 'legislationReading', 'questionsTarget', 'reviewTopic',
+          'practicalActivity', 'completed', 'createdAt', 'updatedAt'
+        ]) &&
+        data.userId == userId &&
+        isValidId(data.planId) &&
+        data.dayNumber is number && data.dayNumber >= 1 && data.dayNumber <= 200 &&
+        isNonEmptyString(data.scheduledDate, 20) &&
+        isNonEmptyString(data.discipline, 80) &&
+        isNonEmptyString(data.theoryTopic, 240) &&
+        isNonEmptyString(data.legislationReading, 240) &&
+        data.questionsTarget is number && data.questionsTarget >= 1 && data.questionsTarget <= 200 &&
+        isOptionalString(data, 'reviewTopic', 240) &&
+        isOptionalString(data, 'practicalActivity', 240) &&
+        data.completed is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidLegalUpdate(data) {
+      return data.keys().hasAll([
+          'title', 'category', 'legalStatus', 'summary', 'contentBody',
+          'officialSource', 'isFree', 'published', 'version', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'title', 'category', 'legalStatus', 'legalUpdatedAt', 'summary', 'contentBody',
+          'legalBasis', 'officialSource', 'oabRelevance', 'isImportant',
+          'isFree', 'published', 'version', 'createdAt', 'updatedAt'
+        ]) &&
+        isNonEmptyString(data.title, 220) &&
+        data.category in ['legislacao', 'jurisprudencia', 'polemicos', 'artigos', 'estatuto_oab'] &&
+        data.legalStatus in ['vigente', 'provisoria', 'superada'] &&
+        isOptionalString(data, 'legalUpdatedAt', 20) &&
+        isNonEmptyString(data.summary, 800) &&
+        isNonEmptyString(data.contentBody, 16000) &&
+        isOptionalString(data, 'legalBasis', 800) &&
+        isNonEmptyString(data.officialSource, 240) &&
+        isOptionalString(data, 'oabRelevance', 800) &&
+        (!('isImportant' in data) || data.isImportant is bool) &&
+        data.isFree is bool &&
+        data.published is bool &&
+        data.version is number && data.version >= 1 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidOabCalendar(data) {
+      return data.keys().hasAll(['editionName', 'editionNumber', 'firstPhaseDate', 'officialSourceUrl', 'isFeatured', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'editionName', 'editionNumber', 'editalDate', 'registrationStart', 'registrationEnd',
+          'firstPhaseDate', 'gabaritoDate', 'preliminaryResultDate', 'appealsDeadline',
+          'finalResultDate', 'officialSourceUrl', 'isFeatured', 'updatedAt'
+        ]) &&
+        isNonEmptyString(data.editionName, 140) &&
+        data.editionNumber is number && data.editionNumber >= 1 && data.editionNumber <= 200 &&
+        isOptionalString(data, 'editalDate', 20) &&
+        isOptionalString(data, 'registrationStart', 20) &&
+        isOptionalString(data, 'registrationEnd', 20) &&
+        isNonEmptyString(data.firstPhaseDate, 20) &&
+        isOptionalString(data, 'gabaritoDate', 20) &&
+        isOptionalString(data, 'preliminaryResultDate', 20) &&
+        isOptionalString(data, 'appealsDeadline', 40) &&
+        isOptionalString(data, 'finalResultDate', 20) &&
+        isNonEmptyString(data.officialSourceUrl, 300) &&
+        data.isFeatured is bool &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidSubscription(data) {
+      return data.keys().hasAll([
+          'userId', 'userEmail', 'plan', 'status', 'provider', 'amountBRL', 'startsAt', 'endsAt', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'userId', 'userEmail', 'plan', 'status', 'provider', 'paymentId', 'amountBRL', 'startsAt', 'endsAt', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.userId) &&
+        isNonEmptyString(data.userEmail, 160) &&
+        data.plan in ['free', 'premium'] &&
+        data.status in ['active', 'canceled', 'expired', 'pending'] &&
+        isNonEmptyString(data.provider, 40) &&
+        isOptionalString(data, 'paymentId', 120) &&
+        data.amountBRL is number && data.amountBRL >= 0 && data.amountBRL <= 1000 &&
+        isNonEmptyString(data.startsAt, 64) &&
+        isNonEmptyString(data.endsAt, 64) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAuditLog(data) {
+      return data.keys().hasAll(['actorUid', 'actorEmail', 'action', 'entityType', 'entityId', 'details', 'createdAt']) &&
+        data.keys().hasOnly(['actorUid', 'actorEmail', 'action', 'entityType', 'entityId', 'details', 'createdAt']) &&
+        data.actorUid == request.auth.uid &&
+        isNonEmptyString(data.actorEmail, 160) &&
+        isNonEmptyString(data.action, 120) &&
+        isNonEmptyString(data.entityType, 80) &&
+        isNonEmptyString(data.entityId, 128) &&
+        isNonEmptyString(data.details, 1000) &&
+        data.createdAt is timestamp;
+    }
+
+    // Admins registry
+    match /admins/{adminId} {
+      allow get: if isValidId(adminId) && (isOwner(adminId) || isAdmin());
+      allow list: if isAdmin();
+      allow write: if isValidId(adminId) && isAdmin();
+    }
+
+    // Users & PII-isolated subcollections
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isVerified() &&
+        isValidId(userId) &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          (
+            isOwner(userId) &&
+            incoming().role == 'student' &&
+            incoming().plan == 'free' &&
+            incoming().subscriptionStatus == 'none' &&
+            incoming().blocked == false
+          )
+        );
+      allow update: if isVerified() &&
+        isValidId(userId) &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          (
+            isOwner(userId) &&
+            existing().blocked == false &&
+            incoming().role == existing().role &&
+            incoming().blocked == existing().blocked &&
+            (
+              // Action 1: Update study metrics & profile preferences
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'displayName', 'photoURL', 'dailyGoal', 'streakDays', 'lastStudyDate',
+                'xpPoints', 'totalAnswered', 'totalCorrect', 'examTargetDate', 'updatedAt'
+              ]) ||
+              // Action 2: Atomically sync verified subscription record
+              (
+                incoming().diff(existing()).affectedKeys().hasOnly([
+                  'plan', 'subscriptionStatus', 'subscriptionEndsAt', 'updatedAt'
+                ]) &&
+                existsAfter(/databases/$(database)/documents/subscriptions/$(userId)) &&
+                getAfter(/databases/$(database)/documents/subscriptions/$(userId)).data.plan == incoming().plan &&
+                getAfter(/databases/$(database)/documents/subscriptions/$(userId)).data.status == incoming().subscriptionStatus
+              )
+            )
+          )
+        );
+      allow delete: if isValidId(userId) && isAdmin();
+
+      // Master Gate Subcollection: Student Answers & Error Book
+      match /answers/{answerId} {
+        allow get: if isValidId(userId) && isValidId(answerId) && (isOwner(userId) || isAdmin());
+        allow list: if isValidId(userId) && (isOwner(userId) || isAdmin()) && resource.data.userId == userId;
+        allow create: if isVerified() &&
+          isValidId(userId) && isValidId(answerId) &&
+          isValidStudentAnswer(incoming(), userId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          isOwner(userId) &&
+          exists(/databases/$(database)/documents/users/$(userId));
+        allow update: if isVerified() &&
+          isValidId(userId) && isValidId(answerId) &&
+          isValidStudentAnswer(incoming(), userId) &&
+          incoming().userId == existing().userId &&
+          incoming().questionId == existing().questionId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          (
+            isAdmin() ||
+            (
+              isOwner(userId) &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'selectedOption', 'isCorrect', 'inErrorBook', 'reviewStage', 'nextReviewDate', 'updatedAt'
+              ]) &&
+              exists(/databases/$(database)/documents/users/$(userId))
+            )
+          );
+        allow delete: if isValidId(userId) && isValidId(answerId) && (isOwner(userId) || isAdmin());
+      }
+
+      // Master Gate Subcollection: Favorites
+      match /favorites/{favoriteId} {
+        allow get: if isValidId(userId) && isValidId(favoriteId) && (isOwner(userId) || isAdmin());
+        allow list: if isValidId(userId) && (isOwner(userId) || isAdmin()) && resource.data.userId == userId;
+        allow create: if isVerified() &&
+          isValidId(userId) && isValidId(favoriteId) &&
+          isValidFavorite(incoming(), userId) &&
+          incoming().createdAt == request.time &&
+          isOwner(userId) &&
+          exists(/databases/$(database)/documents/users/$(userId));
+        allow delete: if isValidId(userId) && isValidId(favoriteId) && (isOwner(userId) || isAdmin());
+      }
+
+      // Master Gate Subcollection: Mock Exam Attempts (with Terminal State Lock)
+      match /mockAttempts/{attemptId} {
+        allow get: if isValidId(userId) && isValidId(attemptId) && (isOwner(userId) || isAdmin());
+        allow list: if isValidId(userId) && (isOwner(userId) || isAdmin()) && resource.data.userId == userId;
+        allow create: if isVerified() &&
+          isValidId(userId) && isValidId(attemptId) &&
+          isValidMockAttempt(incoming(), userId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          isOwner(userId) &&
+          exists(/databases/$(database)/documents/users/$(userId));
+        allow update: if isVerified() &&
+          isValidId(userId) && isValidId(attemptId) &&
+          isValidMockAttempt(incoming(), userId) &&
+          incoming().userId == existing().userId &&
+          incoming().mockId == existing().mockId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          (
+            isAdmin() ||
+            (
+              isOwner(userId) &&
+              existing().status != 'completed' &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'status', 'correctCount', 'wrongCount', 'scorePercent', 'durationSeconds', 'disciplineStats', 'updatedAt'
+              ]) &&
+              exists(/databases/$(database)/documents/users/$(userId))
+            )
+          );
+        allow delete: if isValidId(userId) && isValidId(attemptId) && isAdmin();
+      }
+
+      // Master Gate Subcollection: Study Plans
+      match /studyPlans/{planId} {
+        allow get: if isValidId(userId) && isValidId(planId) && (isOwner(userId) || isAdmin());
+        allow list: if isValidId(userId) && (isOwner(userId) || isAdmin()) && resource.data.userId == userId;
+        allow create: if isVerified() &&
+          isValidId(userId) && isValidId(planId) &&
+          isValidStudyPlan(incoming(), userId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          isOwner(userId) &&
+          exists(/databases/$(database)/documents/users/$(userId));
+        allow update: if isVerified() &&
+          isValidId(userId) && isValidId(planId) &&
+          isValidStudyPlan(incoming(), userId) &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          (
+            isAdmin() ||
+            (
+              isOwner(userId) &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'modality', 'hoursPerDay', 'examDate', 'completedTasks', 'totalTasks', 'updatedAt'
+              ]) &&
+              exists(/databases/$(database)/documents/users/$(userId))
+            )
+          );
+        allow delete: if isValidId(userId) && isValidId(planId) && (isOwner(userId) || isAdmin());
+      }
+
+      // Master Gate Subcollection: Study Tasks
+      match /studyTasks/{taskId} {
+        allow get: if isValidId(userId) && isValidId(taskId) && (isOwner(userId) || isAdmin());
+        allow list: if isValidId(userId) && (isOwner(userId) || isAdmin()) && resource.data.userId == userId;
+        allow create: if isVerified() &&
+          isValidId(userId) && isValidId(taskId) &&
+          isValidStudyTask(incoming(), userId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          isOwner(userId) &&
+          exists(/databases/$(database)/documents/users/$(userId));
+        allow update: if isVerified() &&
+          isValidId(userId) && isValidId(taskId) &&
+          isValidStudyTask(incoming(), userId) &&
+          incoming().userId == existing().userId &&
+          incoming().planId == existing().planId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          (
+            isAdmin() ||
+            (
+              isOwner(userId) &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['completed', 'scheduledDate', 'updatedAt']) &&
+              exists(/databases/$(database)/documents/users/$(userId))
+            )
+          );
+        allow delete: if isValidId(userId) && isValidId(taskId) && (isOwner(userId) || isAdmin());
+      }
+    }
+
+    // Question Bank (Free vs Premium enforced at DB rule layer)
+    match /questions/{questionId} {
+      allow get: if isValidId(questionId) && (
+        isAdmin() ||
+        (resource.data.published == true && (resource.data.isFree == true || isPremiumActive()))
+      );
+      allow list: if isAdmin() || (
+        resource.data.published == true && (resource.data.isFree == true || isPremiumActive())
+      );
+      allow create: if isValidId(questionId) && isValidQuestion(incoming()) &&
+        incoming().createdAt == request.time && incoming().updatedAt == request.time && isAdmin();
+      allow update: if isValidId(questionId) && isValidQuestion(incoming()) &&
+        incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time && isAdmin();
+      allow delete: if isValidId(questionId) && isAdmin();
+    }
+
+    // Mock Exams
+    match /mockExams/{mockId} {
+      allow get: if isValidId(mockId) && (
+        isAdmin() ||
+        (resource.data.published == true && (resource.data.isFree == true || isPremiumActive()))
+      );
+      allow list: if isAdmin() || (
+        resource.data.published == true && (resource.data.isFree == true || isPremiumActive())
+      );
+      allow create: if isValidId(mockId) && isValidMockExam(incoming()) &&
+        incoming().createdAt == request.time && incoming().updatedAt == request.time && isAdmin();
+      allow update: if isValidId(mockId) && isValidMockExam(incoming()) &&
+        incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time && isAdmin();
+      allow delete: if isValidId(mockId) && isAdmin();
+    }
+
+    // Commented Exams (Premium & Admin only)
+    match /commentedExams/{examId} {
+      allow get: if isValidId(examId) && (
+        isAdmin() || (resource.data.published == true && isPremiumActive())
+      );
+      allow list: if isAdmin() || (resource.data.published == true && isPremiumActive());
+      allow create: if isValidId(examId) && isValidCommentedExam(incoming()) &&
+        incoming().createdAt == request.time && incoming().updatedAt == request.time && isAdmin();
+      allow update: if isValidId(examId) && isValidCommentedExam(incoming()) &&
+        incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time && isAdmin();
+      allow delete: if isValidId(examId) && isAdmin();
+    }
+
+    // Legal Updates & News
+    match /legalUpdates/{updateId} {
+      allow get: if isValidId(updateId) && (
+        isAdmin() ||
+        (resource.data.published == true && (resource.data.isFree == true || isPremiumActive()))
+      );
+      allow list: if isAdmin() || (
+        resource.data.published == true && (resource.data.isFree == true || isPremiumActive())
+      );
+      allow create: if isValidId(updateId) && isValidLegalUpdate(incoming()) &&
+        incoming().createdAt == request.time && incoming().updatedAt == request.time && isAdmin();
+      allow update: if isValidId(updateId) && isValidLegalUpdate(incoming()) &&
+        incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time && isAdmin();
+      allow delete: if isValidId(updateId) && isAdmin();
+    }
+
+    // OAB Official Calendar
+    match /oabCalendar/{editionId} {
+      allow get: if isValidId(editionId) && (isAdmin() || resource.data.isFeatured == true || resource.data.editionNumber >= 1);
+      allow list: if isAdmin() || resource.data.editionNumber >= 1;
+      allow create: if isValidId(editionId) && isValidOabCalendar(incoming()) &&
+        incoming().updatedAt == request.time && isAdmin();
+      allow update: if isValidId(editionId) && isValidOabCalendar(incoming()) &&
+        incoming().updatedAt == request.time && isAdmin();
+      allow delete: if isValidId(editionId) && isAdmin();
+    }
+
+    // Subscriptions & Payments
+    match /subscriptions/{subscriptionId} {
+      allow get: if isValidId(subscriptionId) && (
+        isAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid)
+      );
+      allow list: if isAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid);
+      allow create: if isVerified() &&
+        isValidId(subscriptionId) &&
+        isValidSubscription(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (isAdmin() || (incoming().userId == request.auth.uid && subscriptionId == request.auth.uid));
+      allow update: if isVerified() &&
+        isValidId(subscriptionId) &&
+        isValidSubscription(incoming()) &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          (
+            existing().userId == request.auth.uid &&
+            subscriptionId == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['plan', 'status', 'paymentId', 'amountBRL', 'startsAt', 'endsAt', 'updatedAt'])
+          )
+        );
+      allow delete: if isValidId(subscriptionId) && isAdmin();
+    }
+
+    // Audit Logs (Admin-only)
+    match /auditLogs/{logId} {
+      allow get: if isValidId(logId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isValidId(logId) && isValidAuditLog(incoming()) &&
+        incoming().createdAt == request.time && isAdmin();
+      allow update, delete: if false;
+    }
+  }
+}
