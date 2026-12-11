@@ -305,19 +305,24 @@ service cloud.firestore {
       return data.keys().hasAll(['editionName', 'editionNumber', 'firstPhaseDate', 'officialSourceUrl', 'isFeatured', 'updatedAt']) &&
         data.keys().hasOnly([
           'editionName', 'editionNumber', 'editalDate', 'registrationStart', 'registrationEnd',
-          'firstPhaseDate', 'gabaritoDate', 'preliminaryResultDate', 'appealsDeadline',
-          'finalResultDate', 'officialSourceUrl', 'isFeatured', 'updatedAt'
+          'registrationNote', 'firstPhaseDate', 'secondPhaseDate', 'gabaritoDate',
+          'preliminaryResultDate', 'appealsDeadline', 'finalResultDate',
+          'reaproveitamentoNotes', 'statusNote', 'officialSourceUrl', 'isFeatured', 'updatedAt'
         ]) &&
         isNonEmptyString(data.editionName, 140) &&
         data.editionNumber is number && data.editionNumber >= 1 && data.editionNumber <= 200 &&
         isOptionalString(data, 'editalDate', 20) &&
         isOptionalString(data, 'registrationStart', 20) &&
         isOptionalString(data, 'registrationEnd', 20) &&
+        isOptionalString(data, 'registrationNote', 120) &&
         isNonEmptyString(data.firstPhaseDate, 20) &&
+        isOptionalString(data, 'secondPhaseDate', 20) &&
         isOptionalString(data, 'gabaritoDate', 20) &&
         isOptionalString(data, 'preliminaryResultDate', 20) &&
         isOptionalString(data, 'appealsDeadline', 40) &&
         isOptionalString(data, 'finalResultDate', 20) &&
+        isOptionalString(data, 'reaproveitamentoNotes', 240) &&
+        isOptionalString(data, 'statusNote', 180) &&
         isNonEmptyString(data.officialSourceUrl, 300) &&
         data.isFeatured is bool &&
         data.updatedAt is timestamp;

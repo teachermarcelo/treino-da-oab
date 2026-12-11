@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import { useOabData } from '../../context/OabDataContext';
 import type { StudentTab } from '../../types/oab';
+import { formatBrDate } from '../../utils/oabCalendarParser';
 
 interface StudentDashboardProps {
   onNavigate: (tab: StudentTab) => void;
@@ -64,7 +65,10 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({ onNavigate }
     legalUpdates,
   } = useOabData();
 
-  const examDate = profile?.examTargetDate || featuredEdition.firstPhaseDate;
+  const examDate =
+    profile?.examTargetDate && profile.examTargetDate !== '2027-03-14'
+      ? profile.examTargetDate
+      : featuredEdition.firstPhaseDate;
   const [countdown, setCountdown] = useState(() => computeCountdown(examDate));
   const [bannerImgErr, setBannerImgErr] = useState(false);
 
@@ -190,16 +194,25 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({ onNavigate }
             aria-hidden="true"
             className="absolute right-3 top-6 w-28 h-28 text-[#E5B84B]/8 pointer-events-none"
           />
-          <div className="relative z-10 flex items-center gap-2.5">
-            <Calendar className="w-5 h-5 text-[#D4A017] dark:text-[#F5C443] shrink-0" />
-            <div>
-              <h2 className="text-sm font-bold text-[#0B1B3A] dark:text-white leading-tight">
-                Próxima Prova da OAB
-              </h2>
-              <p className="text-xs text-slate-500 dark:text-slate-400">
-                (1ª Fase) · {featuredEdition.editionName}
-              </p>
+          <div className="relative z-10 flex items-center justify-between gap-2.5">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <Calendar className="w-5 h-5 text-[#D4A017] dark:text-[#F5C443] shrink-0" />
+              <div className="min-w-0">
+                <h2 className="text-sm font-bold text-[#0B1B3A] dark:text-white leading-tight">
+                  Próxima Prova da OAB
+                </h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
+                  {featuredEdition.editionName} · {formatBrDate(examDate)}
+                </p>
+              </div>
             </div>
+            <button
+              type="button"
+              onClick={() => onNavigate('calendario')}
+              className="text-[11px] font-semibold text-[#B45309] dark:text-[#F5C443] hover:underline shrink-0 cursor-pointer"
+            >
+              Ver agenda
+            </button>
           </div>
 
           <div className="relative z-10 grid grid-cols-4 gap-2">

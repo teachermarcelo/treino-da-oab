@@ -108,6 +108,7 @@ interface OabContextValue {
   saveLegalUpdate: (u: Omit<LegalUpdate, 'createdAt' | 'updatedAt'>) => Promise<void>;
   deleteLegalUpdate: (id: string) => Promise<void>;
   saveCalendarEdition: (c: Omit<OabCalendarEdition, 'updatedAt'>) => Promise<void>;
+  deleteCalendarEdition: (id: string) => Promise<void>;
   adminUpdateUserAccess: (
     targetUser: UserProfile,
     updates: { plan?: 'free' | 'premium'; subscriptionStatus?: 'none' | 'active' | 'canceled' | 'expired'; blocked?: boolean; subscriptionEndsAt?: string },
@@ -198,11 +199,22 @@ export const OabDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
     const map = new Map<string, OabCalendarEdition>();
     CURATED_OAB_CALENDAR.forEach((c) => map.set(c.id, c));
     dbCalendar.forEach((c) => map.set(c.id, c));
-    return Array.from(map.values()).sort((a, b) => b.editionNumber - a.editionNumber);
+    const todayIso = new Date().toISOString().slice(0, 10);
+    return Array.from(map.values()).sort((a, b) => {
+      const aUpcoming = a.firstPhaseDate >= todayIso;
+      const bUpcoming = b.firstPhaseDate >= todayIso;
+      if (aUpcoming && bUpcoming) return a.firstPhaseDate.localeCompare(b.firstPhaseDate);
+      if (aUpcoming !== bUpcoming) return aUpcoming ? -1 : 1;
+      return b.editionNumber - a.editionNumber;
+    });
   }, [dbCalendar]);
 
   const featuredEdition = useMemo(() => {
-    return calendarEditions.find((e) => e.isFeatured) || calendarEditions[0];
+    const todayIso = new Date().toISOString().slice(0, 10);
+    const featuredUpcoming = calendarEditions.find((e) => e.isFeatured && e.firstPhaseDate >= todayIso);
+    if (featuredUpcoming) return featuredUpcoming;
+    const nextUpcoming = calendarEditions.find((e) => e.firstPhaseDate >= todayIso);
+    return nextUpcoming || calendarEditions.find((e) => e.isFeatured) || calendarEditions[0];
   }, [calendarEditions]);
 
   const writeAuditLog = useCallback(
@@ -1046,11 +1058,15 @@ export const OabDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
         editalDate: c.editalDate || '',
         registrationStart: c.registrationStart || '',
         registrationEnd: c.registrationEnd || '',
+        registrationNote: c.registrationNote || '',
         firstPhaseDate: c.firstPhaseDate,
+        secondPhaseDate: c.secondPhaseDate || '',
         gabaritoDate: c.gabaritoDate || '',
         preliminaryResultDate: c.preliminaryResultDate || '',
         appealsDeadline: c.appealsDeadline || '',
         finalResultDate: c.finalResultDate || '',
+        reaproveitamentoNotes: c.reaproveitamentoNotes || '',
+        statusNote: c.statusNote || '',
         officialSourceUrl: c.officialSourceUrl,
         isFeatured: c.isFeatured,
         updatedAt: serverTimestamp(),
@@ -1231,11 +1247,15 @@ export const OabDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
         editalDate: (c.editalDate || '').slice(0, 20),
         registrationStart: (c.registrationStart || '').slice(0, 20),
         registrationEnd: (c.registrationEnd || '').slice(0, 20),
+        registrationNote: (c.registrationNote || '').slice(0, 120),
         firstPhaseDate: c.firstPhaseDate.slice(0, 20),
+        secondPhaseDate: (c.secondPhaseDate || '').slice(0, 20),
         gabaritoDate: (c.gabaritoDate || '').slice(0, 20),
         preliminaryResultDate: (c.preliminaryResultDate || '').slice(0, 20),
         appealsDeadline: (c.appealsDeadline || '').slice(0, 40),
         finalResultDate: (c.finalResultDate || '').slice(0, 20),
+        reaproveitamentoNotes: (c.reaproveitamentoNotes || '').slice(0, 240),
+        statusNote: (c.statusNote || '').slice(0, 180),
         officialSourceUrl: c.officialSourceUrl.slice(0, 300),
         isFeatured: Boolean(c.isFeatured),
         updatedAt: serverTimestamp(),
@@ -1244,6 +1264,16 @@ export const OabDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
       await loadCatalogs(true, true);
     },
     [isAdmin, loadCatalogs, writeAuditLog],
+  );
+
+  const deleteCalendarEdition = useCallback(
+    async (id: string) => {
+      if (!isAdmin) return;
+      await deleteDoc(doc(db, 'oabCalendar', id));
+      await writeAuditLog('DELETE_CALENDAR', 'oabCalendar', id, 'Edição removida do calendário OAB.');
+      setDbCalendar((prev) => prev.filter((c) => c.id !== id));
+    },
+    [isAdmin, writeAuditLog],
   );
 
   const adminUpdateUserAccess = useCallback(
@@ -1331,6 +1361,7 @@ export const OabDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
         saveLegalUpdate,
         deleteLegalUpdate,
         saveCalendarEdition,
+        deleteCalendarEdition,
         adminUpdateUserAccess,
       }}
     >

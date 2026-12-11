@@ -194,11 +194,15 @@ export interface OabCalendarEdition {
   editalDate?: string;
   registrationStart?: string;
   registrationEnd?: string;
+  registrationNote?: string;
   firstPhaseDate: string;
+  secondPhaseDate?: string;
   gabaritoDate?: string;
   preliminaryResultDate?: string;
   appealsDeadline?: string;
   finalResultDate?: string;
+  reaproveitamentoNotes?: string;
+  statusNote?: string;
   officialSourceUrl: string;
   isFeatured: boolean;
   updatedAt?: unknown;

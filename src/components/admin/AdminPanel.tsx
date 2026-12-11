@@ -16,6 +16,7 @@ import {
   RefreshCw,
   Search,
   Shield,
+  Sparkles,
   Trash2,
   Upload,
   Users,
@@ -42,6 +43,9 @@ import type {
   UserProfile,
 } from '../../types/oab';
 import { SafeRichText } from '../SafeRichText';
+import { PdfQuestionImporter } from './PdfQuestionImporter';
+import { CalendarTextImporter } from './CalendarTextImporter';
+import { formatBrDate } from '../../utils/oabCalendarParser';
 
 const ADMIN_TABS: Array<{ id: AdminTab; label: string; icon: React.ComponentType<{ className?: string }> }> = [
   { id: 'visao_geral', label: 'Visão Geral', icon: BarChart3 },
@@ -150,17 +154,21 @@ const EMPTY_UPDATE: Omit<LegalUpdate, 'createdAt' | 'updatedAt'> = {
 
 const EMPTY_CALENDAR: Omit<OabCalendarEdition, 'updatedAt'> = {
   id: '',
-  editionName: '44º Exame de Ordem Unificado',
-  editionNumber: 44,
+  editionName: '51º Exame de Ordem Unificado',
+  editionNumber: 51,
   editalDate: '',
   registrationStart: '',
   registrationEnd: '',
-  firstPhaseDate: '2025-08-17',
+  registrationNote: '',
+  firstPhaseDate: '2028-01-16',
+  secondPhaseDate: '',
   gabaritoDate: '',
   preliminaryResultDate: '',
   appealsDeadline: '',
   finalResultDate: '',
-  officialSourceUrl: 'https://oab.fgv.br',
+  reaproveitamentoNotes: '',
+  statusNote: '',
+  officialSourceUrl: 'https://www.oab.org.br',
   isFeatured: false,
 };
 
@@ -185,6 +193,7 @@ export const AdminPanel: React.FC = () => {
     saveLegalUpdate,
     deleteLegalUpdate,
     saveCalendarEdition,
+    deleteCalendarEdition,
     adminUpdateUserAccess,
   } = useOabData();
 
@@ -196,9 +205,10 @@ export const AdminPanel: React.FC = () => {
   // User filters
   const [userSearch, setUserSearch] = useState('');
 
-  // Question form & bulk import
+  // Question form, PDF AI import & JSON bulk import
   const [qForm, setQForm] = useState<Omit<Question, 'createdAt' | 'updatedAt'>>(EMPTY_QUESTION);
   const [showQForm, setShowQForm] = useState(false);
+  const [showPdfImport, setShowPdfImport] = useState(false);
   const [showBulkImport, setShowBulkImport] = useState(false);
   const [bulkJson, setBulkJson] = useState('');
   const [qSearch, setQSearch] = useState('');
@@ -753,13 +763,28 @@ export const AdminPanel: React.FC = () => {
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div>
                 <h2 className="text-base font-semibold text-[#0B1B3A]">Gerenciador de Banco de Questões</h2>
-                <p className="text-xs text-slate-500">Cadastre questões manualmente ou importe em lote via JSON estruturado.</p>
+                <p className="text-xs text-slate-500">
+                  Importe PDFs de provas com IA (gerando questões, simulados e provas comentadas), cadastre manualmente ou use JSON.
+                </p>
               </div>
               <div className="flex flex-wrap gap-2">
                 <button
                   type="button"
                   onClick={() => {
+                    setShowPdfImport((v) => !v);
+                    setShowBulkImport(false);
+                    setShowQForm(false);
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#EAB308] text-xs font-bold text-[#0B1B3A] hover:bg-[#FACC15] cursor-pointer shadow-xs"
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                  Importar PDF (IA)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
                     setShowBulkImport((v) => !v);
+                    setShowPdfImport(false);
                     setShowQForm(false);
                   }}
                   className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-200 text-xs font-semibold text-[#0B1B3A] hover:bg-slate-50 cursor-pointer"
@@ -772,6 +797,7 @@ export const AdminPanel: React.FC = () => {
                   onClick={() => {
                     setQForm(EMPTY_QUESTION);
                     setShowQForm((v) => !v);
+                    setShowPdfImport(false);
                     setShowBulkImport(false);
                   }}
                   className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#0B1B3A] text-xs font-semibold text-white hover:bg-[#132952] cursor-pointer"
@@ -781,6 +807,16 @@ export const AdminPanel: React.FC = () => {
                 </button>
               </div>
             </div>
+
+            {showPdfImport && (
+              <PdfQuestionImporter
+                onClose={() => setShowPdfImport(false)}
+                onSuccess={(msg) => showToast('ok', msg)}
+                saveQuestion={saveQuestion}
+                saveMockExam={saveMockExam}
+                saveCommentedExam={saveCommentedExam}
+              />
+            )}
 
             {showBulkImport && (
               <div className="border border-slate-200 rounded-lg p-4 bg-slate-50 space-y-3">
@@ -1719,121 +1755,209 @@ export const AdminPanel: React.FC = () => {
 
       {/* TAB 7: CALENDÁRIO OAB */}
       {activeTab === 'calendario' && (
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-          <form onSubmit={(e) => void handleSaveCalendar(e)} className="bg-white rounded-xl border border-slate-200 p-6 space-y-4">
-            <h2 className="text-base font-semibold text-[#0B1B3A]">Editar / Cadastrar Exame de Ordem</h2>
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <div className="sm:col-span-2">
-                <label className="block text-xs font-semibold text-slate-700 mb-1">Nome da Edição</label>
-                <input
-                  type="text"
-                  value={cForm.editionName}
-                  onChange={(e) => setCForm((p) => ({ ...p, editionName: e.target.value }))}
-                  className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"
-                  required
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">Nº Exame</label>
-                <input
-                  type="number"
-                  value={cForm.editionNumber}
-                  onChange={(e) => setCForm((p) => ({ ...p, editionNumber: Number(e.target.value) }))}
-                  className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm tabular-nums"
-                  required
-                />
-              </div>
-            </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">Data 1ª Fase (YYYY-MM-DD)</label>
-                <input
-                  type="date"
-                  value={cForm.firstPhaseDate}
-                  onChange={(e) => setCForm((p) => ({ ...p, firstPhaseDate: e.target.value }))}
-                  className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"
-                  required
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">Publicação do Edital</label>
-                <input
-                  type="date"
-                  value={cForm.editalDate || ''}
-                  onChange={(e) => setCForm((p) => ({ ...p, editalDate: e.target.value }))}
-                  className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">Início Inscrições</label>
-                <input
-                  type="date"
-                  value={cForm.registrationStart || ''}
-                  onChange={(e) => setCForm((p) => ({ ...p, registrationStart: e.target.value }))}
-                  className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">Fim Inscrições</label>
-                <input
-                  type="date"
-                  value={cForm.registrationEnd || ''}
-                  onChange={(e) => setCForm((p) => ({ ...p, registrationEnd: e.target.value }))}
-                  className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"
-                />
-              </div>
-            </div>
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">Fonte Oficial (https://)</label>
-              <input
-                type="url"
-                value={cForm.officialSourceUrl}
-                onChange={(e) => setCForm((p) => ({ ...p, officialSourceUrl: e.target.value }))}
-                className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"
-                required
-              />
-            </div>
-            <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={cForm.isFeatured}
-                onChange={(e) => setCForm((p) => ({ ...p, isFeatured: e.target.checked }))}
-              />
-              Definir como próxima prova em destaque (contagem regressiva)
-            </label>
-            <div className="pt-2">
-              <button
-                type="submit"
-                disabled={busy}
-                className="px-4 py-2.5 rounded-lg bg-[#0B1B3A] text-white text-xs font-semibold hover:bg-[#132952] cursor-pointer"
-              >
-                Salvar Edição no Calendário
-              </button>
-            </div>
-          </form>
+        <div className="space-y-6">
+          {/* Smart Text Calendar Importer */}
+          <CalendarTextImporter
+            saveCalendarEdition={saveCalendarEdition}
+            onSuccess={(msg) => showToast('ok', msg)}
+            onError={(msg) => showToast('err', msg)}
+          />
 
-          <div className="bg-white rounded-xl border border-slate-200 p-6 space-y-3">
-            <h2 className="text-base font-semibold text-[#0B1B3A]">Edições Cadastradas</h2>
-            <div className="divide-y divide-slate-100">
-              {calendarEditions.map((ed) => (
-                <div key={ed.id} className="py-3 flex items-center justify-between gap-3">
-                  <div>
-                    <p className="text-sm font-semibold text-[#0B1B3A]">
-                      {ed.editionName} {ed.isFeatured && <span className="text-xs text-[#B45309]">· Destaque</span>}
-                    </p>
-                    <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
-                      1ª Fase: {ed.firstPhaseDate}
-                    </p>
-                  </div>
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+            <form onSubmit={(e) => void handleSaveCalendar(e)} className="bg-white rounded-xl border border-slate-200 p-6 space-y-4">
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="text-base font-semibold text-[#0B1B3A]">Editar / Cadastrar Exame Manualmente</h2>
+                {cForm.id && (
                   <button
                     type="button"
-                    onClick={() => setCForm({ ...ed })}
-                    className="px-2.5 py-1.5 rounded-md border border-slate-200 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+                    onClick={() => setCForm(EMPTY_CALENDAR)}
+                    className="text-xs font-semibold text-slate-500 hover:text-[#0B1B3A] cursor-pointer"
                   >
-                    Editar
+                    Nova edição
                   </button>
+                )}
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">Nome da Edição</label>
+                  <input
+                    type="text"
+                    value={cForm.editionName}
+                    onChange={(e) => setCForm((p) => ({ ...p, editionName: e.target.value }))}
+                    className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"
+                    required
+                  />
                 </div>
-              ))}
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">Nº Exame</label>
+                  <input
+                    type="number"
+                    value={cForm.editionNumber}
+                    onChange={(e) => setCForm((p) => ({ ...p, editionNumber: Number(e.target.value) }))}
+                    className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm tabular-nums"
+                    required
+                  />
+                </div>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">Data 1ª Fase (Objetiva)</label>
+                  <input
+                    type="date"
+                    value={cForm.firstPhaseDate}
+                    onChange={(e) => setCForm((p) => ({ ...p, firstPhaseDate: e.target.value }))}
+                    className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"
+                    required
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">Data 2ª Fase (Prática)</label>
+                  <input
+                    type="date"
+                    value={cForm.secondPhaseDate || ''}
+                    onChange={(e) => setCForm((p) => ({ ...p, secondPhaseDate: e.target.value }))}
+                    className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">Publicação do Edital</label>
+                  <input
+                    type="date"
+                    value={cForm.editalDate || ''}
+                    onChange={(e) => setCForm((p) => ({ ...p, editalDate: e.target.value }))}
+                    className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">Observação Inscrições</label>
+                  <input
+                    type="text"
+                    value={cForm.registrationNote || ''}
+                    onChange={(e) => setCForm((p) => ({ ...p, registrationNote: e.target.value }))}
+                    placeholder="Ex.: Encerradas, Abertas, Previstas"
+                    className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">Início Inscrições</label>
+                  <input
+                    type="date"
+                    value={cForm.registrationStart || ''}
+                    onChange={(e) => setCForm((p) => ({ ...p, registrationStart: e.target.value }))}
+                    className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">Fim Inscrições</label>
+                  <input
+                    type="date"
+                    value={cForm.registrationEnd || ''}
+                    onChange={(e) => setCForm((p) => ({ ...p, registrationEnd: e.target.value }))}
+                    className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">Reaproveitamento da 1ª Fase</label>
+                <input
+                  type="text"
+                  value={cForm.reaproveitamentoNotes || ''}
+                  onChange={(e) => setCForm((p) => ({ ...p, reaproveitamentoNotes: e.target.value }))}
+                  placeholder="Ex.: Reaproveitamento da 1ª fase do 47º: edital 22/03/2027, inscrições 30/03 a 06/04/2027"
+                  className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"
+                />
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">Status da Edição</label>
+                  <input
+                    type="text"
+                    value={cForm.statusNote || ''}
+                    onChange={(e) => setCForm((p) => ({ ...p, statusNote: e.target.value }))}
+                    placeholder="Ex.: Edital já publicado / Previsto"
+                    className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">Fonte Oficial (https://)</label>
+                  <input
+                    type="url"
+                    value={cForm.officialSourceUrl}
+                    onChange={(e) => setCForm((p) => ({ ...p, officialSourceUrl: e.target.value }))}
+                    className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"
+                    required
+                  />
+                </div>
+              </div>
+              <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={cForm.isFeatured}
+                  onChange={(e) => setCForm((p) => ({ ...p, isFeatured: e.target.checked }))}
+                />
+                Definir como próxima prova em destaque (contagem regressiva)
+              </label>
+              <div className="pt-2">
+                <button
+                  type="submit"
+                  disabled={busy}
+                  className="px-4 py-2.5 rounded-lg bg-[#0B1B3A] text-white text-xs font-semibold hover:bg-[#132952] cursor-pointer"
+                >
+                  Salvar Edição no Calendário
+                </button>
+              </div>
+            </form>
+
+            <div className="bg-white rounded-xl border border-slate-200 p-6 space-y-3">
+              <h2 className="text-base font-semibold text-[#0B1B3A]">
+                Edições Publicadas no Front-end ({calendarEditions.length})
+              </h2>
+              <div className="divide-y divide-slate-100">
+                {calendarEditions.map((ed) => (
+                  <div key={ed.id} className="py-3 flex items-start justify-between gap-3">
+                    <div className="space-y-0.5 min-w-0">
+                      <p className="text-sm font-semibold text-[#0B1B3A]">
+                        {ed.editionName}{' '}
+                        {ed.isFeatured && <span className="text-xs text-[#B45309]">· Destaque</span>}
+                      </p>
+                      <p className="text-xs text-slate-600 tabular-nums">
+                        1ª Fase: <strong>{formatBrDate(ed.firstPhaseDate)}</strong>
+                        {ed.secondPhaseDate && (
+                          <>
+                            {' · '}2ª Fase: <strong>{formatBrDate(ed.secondPhaseDate)}</strong>
+                          </>
+                        )}
+                      </p>
+                      {ed.reaproveitamentoNotes && (
+                        <p className="text-[11px] text-slate-500 truncate">{ed.reaproveitamentoNotes}</p>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => setCForm({ ...ed })}
+                        className="px-2.5 py-1.5 rounded-md border border-slate-200 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+                      >
+                        Editar
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={async () => {
+                          setBusy(true);
+                          await deleteCalendarEdition(ed.id);
+                          setBusy(false);
+                          showToast('ok', `${ed.editionName} removida do Firestore.`);
+                        }}
+                        className="p-1.5 rounded-md text-red-600 hover:bg-red-50 cursor-pointer"
+                        aria-label="Excluir edição do calendário"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
             </div>
           </div>
         </div>
