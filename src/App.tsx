@@ -42,6 +42,7 @@ import { OabCalendarView } from './components/student/OabCalendarView';
 import { ProfessorOabView } from './components/student/ProfessorOabView';
 import { ProfileView, SubscriptionView } from './components/student/SubscriptionAndProfileView';
 import { AdminPanel } from './components/admin/AdminPanel';
+import { trackVisitEvent } from './utils/visitorTracker';
 import type { StudentTab } from './types/oab';
 
 interface NavItem {
@@ -129,6 +130,17 @@ const WorkspaceShell: React.FC = () => {
       setPendingUpgradeAfterLogin(false);
     }
   }, [firebaseUser, pendingUpgradeAfterLogin]);
+
+  useEffect(() => {
+    if (firebaseUser) {
+      void trackVisitEvent({
+        eventType: 'login',
+        page: 'inicio',
+        target: 'Entrada na área do aluno',
+        dedupeKey: `login:${firebaseUser.uid}`,
+      });
+    }
+  }, [firebaseUser]);
 
   const searchResults = useMemo(() => {
     const q = globalSearch.trim().toLowerCase();
@@ -227,6 +239,12 @@ const WorkspaceShell: React.FC = () => {
     setActiveTab(tab);
     setMobileMenuOpen(false);
     setShowNotifPopover(false);
+    void trackVisitEvent({
+      eventType: 'click',
+      page: tab,
+      target: `Aba: ${TAB_TITLES[tab]}`,
+      dedupeKey: `tab:${tab}`,
+    });
   };
 
   const handleAskProfessor = (promptText: string) => {

@@ -508,5 +508,56 @@ service cloud.firestore {
         request.resource.data.createdAt == request.time;
       allow update, delete: if false;
     }
+
+    // Site Visits & Click Analytics (Write-only telemetry dropbox, Admin-only read/delete)
+    match /siteVisits/{visitId} {
+      allow read: if isAdmin();
+      allow create: if isValidId(visitId) &&
+        request.resource.data.keys().hasAll([
+          'visitorId', 'sessionId', 'dateKey', 'eventType', 'page', 'target',
+          'source', 'referrer', 'utmCampaign', 'country', 'region', 'city',
+          'device', 'browser', 'os', 'isAuthenticated', 'userId', 'userName',
+          'userEmail', 'createdAt'
+        ]) &&
+        request.resource.data.keys().hasOnly([
+          'visitorId', 'sessionId', 'dateKey', 'eventType', 'page', 'target',
+          'source', 'referrer', 'utmCampaign', 'country', 'region', 'city',
+          'device', 'browser', 'os', 'isAuthenticated', 'userId', 'userName',
+          'userEmail', 'createdAt'
+        ]) &&
+        isValidId(request.resource.data.visitorId) && request.resource.data.visitorId.size() <= 64 &&
+        isValidId(request.resource.data.sessionId) && request.resource.data.sessionId.size() <= 64 &&
+        request.resource.data.dateKey is string && request.resource.data.dateKey.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
+        request.resource.data.eventType in ['visit', 'click', 'login', 'signup_intent', 'checkout_intent'] &&
+        strOk(request.resource.data.page, 80) &&
+        strOk(request.resource.data.target, 120) &&
+        strOk(request.resource.data.source, 120) &&
+        request.resource.data.referrer is string && request.resource.data.referrer.size() <= 300 &&
+        request.resource.data.utmCampaign is string && request.resource.data.utmCampaign.size() <= 120 &&
+        request.resource.data.country is string && request.resource.data.country.size() <= 80 &&
+        request.resource.data.region is string && request.resource.data.region.size() <= 80 &&
+        request.resource.data.city is string && request.resource.data.city.size() <= 80 &&
+        request.resource.data.device in ['mobile', 'tablet', 'desktop'] &&
+        strOk(request.resource.data.browser, 40) &&
+        strOk(request.resource.data.os, 40) &&
+        request.resource.data.isAuthenticated is bool &&
+        (
+          request.resource.data.isAuthenticated == false
+            ? (
+                request.resource.data.userId == '' &&
+                request.resource.data.userName == '' &&
+                request.resource.data.userEmail == ''
+              )
+            : (
+                request.auth != null &&
+                request.resource.data.userId == request.auth.uid &&
+                request.resource.data.userEmail == request.auth.token.email &&
+                request.resource.data.userName is string && request.resource.data.userName.size() <= 120
+              )
+        ) &&
+        request.resource.data.createdAt == request.time;
+      allow update: if false;
+      allow delete: if isAdmin();
+    }
   }
 }

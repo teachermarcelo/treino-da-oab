@@ -235,6 +235,39 @@ export interface AuditLog {
   createdAt?: unknown;
 }
 
+export type SiteVisitEventType =
+  | 'visit'
+  | 'click'
+  | 'login'
+  | 'signup_intent'
+  | 'checkout_intent';
+
+export type DeviceCategory = 'mobile' | 'tablet' | 'desktop';
+
+export interface SiteVisitEvent {
+  id: string;
+  visitorId: string;
+  sessionId: string;
+  dateKey: string; // YYYY-MM-DD (America/Sao_Paulo)
+  eventType: SiteVisitEventType;
+  page: string;
+  target: string;
+  source: string;
+  referrer: string;
+  utmCampaign: string;
+  country: string;
+  region: string;
+  city: string;
+  device: DeviceCategory;
+  browser: string;
+  os: string;
+  isAuthenticated: boolean;
+  userId: string;
+  userName: string;
+  userEmail: string;
+  createdAt?: unknown;
+}
+
 export type StudentTab =
   | 'inicio'
   | 'questoes'
@@ -253,6 +286,7 @@ export type StudentTab =
 
 export type AdminTab =
   | 'visao_geral'
+  | 'trafego'
   | 'usuarios'
   | 'questoes'
   | 'simulados'

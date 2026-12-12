@@ -42,6 +42,7 @@ import type {
   MockExam,
   OabCalendarEdition,
   Question,
+  SiteVisitEvent,
   StudentAnswer,
   StudyPlan,
   StudyTask,
@@ -78,6 +79,7 @@ interface OabContextValue {
   allUsers: UserProfile[];
   allSubscriptions: SubscriptionRecord[];
   auditLogs: AuditLog[];
+  siteVisits: SiteVisitEvent[];
 
   // Auth actions
   loginWithGoogle: () => Promise<void>;
@@ -101,6 +103,8 @@ interface OabContextValue {
 
   // Admin mutations
   refreshAdminData: () => Promise<void>;
+  refreshSiteVisits: () => Promise<void>;
+  clearOldSiteVisits: (daysToKeep: number) => Promise<number>;
   seedInitialFirestoreCatalog: () => Promise<number>;
   saveQuestion: (q: Omit<Question, 'createdAt' | 'updatedAt'>) => Promise<void>;
   saveQuestionsBatch: (items: Array<Omit<Question, 'createdAt' | 'updatedAt'>>, onProgress?: (done: number, total: number) => void) => Promise<void>;
@@ -151,6 +155,7 @@ export const OabDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const [allUsers, setAllUsers] = useState<UserProfile[]>([]);
   const [allSubscriptions, setAllSubscriptions] = useState<SubscriptionRecord[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLog[]>([]);
+  const [siteVisits, setSiteVisits] = useState<SiteVisitEvent[]>([]);
 
   const isAdmin = Boolean(
     firebaseUser?.emailVerified &&
@@ -365,13 +370,38 @@ export const OabDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
     }
   }, []);
 
+  const refreshSiteVisits = useCallback(async () => {
+    if (!isAdmin) return;
+    try {
+      const vSnap = await getDocs(query(collection(db, 'siteVisits'), limit(2500)));
+      const loaded = vSnap.docs
+        .map((d) => ({ id: d.id, ...(d.data() as Omit<SiteVisitEvent, 'id'>) }))
+        .sort((a, b) => {
+          const aTs =
+            a.createdAt && typeof a.createdAt === 'object' && 'seconds' in (a.createdAt as Record<string, unknown>)
+              ? Number((a.createdAt as { seconds: number }).seconds)
+              : 0;
+          const bTs =
+            b.createdAt && typeof b.createdAt === 'object' && 'seconds' in (b.createdAt as Record<string, unknown>)
+              ? Number((b.createdAt as { seconds: number }).seconds)
+              : 0;
+          if (bTs !== aTs) return bTs - aTs;
+          return b.id.localeCompare(a.id);
+        });
+      setSiteVisits(loaded);
+    } catch (err) {
+      console.error('Site visits load error:', err);
+    }
+  }, [isAdmin]);
+
   const refreshAdminData = useCallback(async () => {
     if (!isAdmin) return;
     try {
-      const [uSnap, sSnap, lSnap] = await Promise.all([
+      const [uSnap, sSnap, lSnap, vSnap] = await Promise.all([
         getDocs(query(collection(db, 'users'), limit(150))),
         getDocs(query(collection(db, 'subscriptions'), limit(150))),
         getDocs(query(collection(db, 'auditLogs'), limit(100))),
+        getDocs(query(collection(db, 'siteVisits'), limit(2500))),
       ]);
       setAllUsers(uSnap.docs.map((d) => d.data() as UserProfile));
       setAllSubscriptions(sSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<SubscriptionRecord, 'id'>) })));
@@ -380,11 +410,59 @@ export const OabDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
           .map((d) => ({ id: d.id, ...(d.data() as Omit<AuditLog, 'id'>) }))
           .sort((a, b) => (b.id > a.id ? 1 : -1)),
       );
+      setSiteVisits(
+        vSnap.docs
+          .map((d) => ({ id: d.id, ...(d.data() as Omit<SiteVisitEvent, 'id'>) }))
+          .sort((a, b) => {
+            const aTs =
+              a.createdAt && typeof a.createdAt === 'object' && 'seconds' in (a.createdAt as Record<string, unknown>)
+                ? Number((a.createdAt as { seconds: number }).seconds)
+                : 0;
+            const bTs =
+              b.createdAt && typeof b.createdAt === 'object' && 'seconds' in (b.createdAt as Record<string, unknown>)
+                ? Number((b.createdAt as { seconds: number }).seconds)
+                : 0;
+            if (bTs !== aTs) return bTs - aTs;
+            return b.id.localeCompare(a.id);
+          }),
+      );
     } catch (err) {
       console.error('Admin refresh error:', err);
       setErrorBanner('Erro ao carregar dados administrativos.');
     }
   }, [isAdmin]);
+
+  const clearOldSiteVisits = useCallback(
+    async (daysToKeep: number): Promise<number> => {
+      if (!isAdmin) return 0;
+      const cutoffDate = addDaysISO(new Date(), -Math.max(1, daysToKeep));
+      const toDelete = siteVisits.filter((v) => v.dateKey < cutoffDate);
+      if (toDelete.length === 0) return 0;
+
+      let deleted = 0;
+      const CHUNK = 400;
+      for (let i = 0; i < toDelete.length; i += CHUNK) {
+        const slice = toDelete.slice(i, i + CHUNK);
+        const batch = writeBatch(db);
+        slice.forEach((item) => {
+          batch.delete(doc(db, 'siteVisits', item.id));
+        });
+        await batch.commit();
+        deleted += slice.length;
+      }
+
+      const deletedSet = new Set(toDelete.map((d) => d.id));
+      setSiteVisits((prev) => prev.filter((item) => !deletedSet.has(item.id)));
+      await writeAuditLog(
+        'CLEAR_OLD_VISITS',
+        'siteVisits',
+        `before_${cutoffDate}`,
+        `Removidos ${deleted} registros de tráfego anteriores a ${cutoffDate}.`,
+      );
+      return deleted;
+    },
+    [isAdmin, siteVisits, writeAuditLog],
+  );
 
   // Auth listener & profile hydration
   useEffect(() => {
@@ -1583,6 +1661,7 @@ export const OabDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
         allUsers,
         allSubscriptions,
         auditLogs,
+        siteVisits,
         loginWithGoogle,
         logout,
         recordAnswer,
@@ -1598,6 +1677,8 @@ export const OabDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
         activatePremiumSubscription,
         cancelPremiumSubscription,
         refreshAdminData,
+        refreshSiteVisits,
+        clearOldSiteVisits,
         seedInitialFirestoreCatalog,
         saveQuestion,
         saveQuestionsBatch,

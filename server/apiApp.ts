@@ -170,6 +170,31 @@ export function createApiApp(): Express {
     });
   });
 
+  // Lightweight edge geolocation reader for visitor analytics (zero third-party calls, no IP stored)
+  app.get('/api/visitor-geo', (req: Request, res: Response) => {
+    const readGeoHeader = (names: string[]): string => {
+      for (const name of names) {
+        const raw = req.headers[name];
+        const str = Array.isArray(raw) ? raw[0] : raw;
+        if (typeof str === 'string' && str.trim()) {
+          try {
+            return decodeURIComponent(str.trim()).slice(0, 80);
+          } catch {
+            return str.trim().slice(0, 80);
+          }
+        }
+      }
+      return '';
+    };
+
+    res.setHeader('Cache-Control', 'private, max-age=3600');
+    res.json({
+      country: readGeoHeader(['x-vercel-ip-country', 'cf-ipcountry', 'x-appengine-country']),
+      region: readGeoHeader(['x-vercel-ip-country-region', 'x-appengine-region']),
+      city: readGeoHeader(['x-vercel-ip-city', 'x-appengine-city']),
+    });
+  });
+
   // Mercado Pago configuration status (no secrets leaked)
   app.get('/api/mercadopago/status', requireAuth, (req: AuthRequest, res: Response) => {
     const configured = Boolean(process.env.MERCADOPAGO_ACCESS_TOKEN);

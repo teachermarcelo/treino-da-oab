@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   ArrowRight,
   BookOpen,
@@ -21,6 +21,7 @@ import { CheckoutModal } from './CheckoutModal';
 import { PWAInstallButton } from './PWAInstallButton';
 import { ThemeToggle } from './ThemeToggle';
 import { useOabData } from '../context/OabDataContext';
+import { trackVisitEvent } from '../utils/visitorTracker';
 
 interface LandingPageProps {
   onStartFree: () => void;
@@ -90,7 +91,34 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onStartFree, onStartPr
   const [heroImgErr, setHeroImgErr] = useState(false);
   const [checkoutOpen, setCheckoutOpen] = useState(false);
 
-  const openDirectCheckout = () => setCheckoutOpen(true);
+  useEffect(() => {
+    void trackVisitEvent({
+      eventType: 'visit',
+      page: 'landing',
+      target: 'Acesso à página inicial',
+      dedupeKey: 'visit:landing',
+    });
+  }, []);
+
+  const handleStartFreeClick = (label: string) => {
+    void trackVisitEvent({
+      eventType: 'signup_intent',
+      page: 'landing',
+      target: label,
+      dedupeKey: `cta:${label}`,
+    });
+    onStartFree();
+  };
+
+  const openDirectCheckout = (label = 'CTA: Assinar Premium (R$ 9,90)') => {
+    void trackVisitEvent({
+      eventType: 'checkout_intent',
+      page: 'landing',
+      target: label,
+      dedupeKey: `cta:${label}`,
+    });
+    setCheckoutOpen(true);
+  };
 
   const daysUntilExam = Math.max(
     0,
@@ -129,14 +157,14 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onStartFree, onStartPr
             <ThemeToggle />
             <button
               type="button"
-              onClick={onStartFree}
+              onClick={() => handleStartFreeClick('Botão: Entrar (Topo)')}
               className="hidden sm:inline-flex items-center justify-center px-4 py-2 rounded-lg border border-slate-300 dark:border-white/30 text-[#0B1B3A] dark:text-white text-xs font-semibold hover:bg-slate-100 dark:hover:bg-white/10 transition-colors cursor-pointer"
             >
               Entrar
             </button>
             <button
               type="button"
-              onClick={onStartFree}
+              onClick={() => handleStartFreeClick('CTA: Criar Conta Grátis (Topo)')}
               className="px-4 py-2 rounded-lg bg-gradient-to-b from-[#FAD04C] to-[#E5B021] text-[#07142B] text-xs font-bold hover:brightness-105 transition-all whitespace-nowrap cursor-pointer shadow-xs"
             >
               Criar Conta Grátis
@@ -188,7 +216,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onStartFree, onStartPr
               <div className="flex flex-wrap items-center gap-3 pt-2">
                 <button
                   type="button"
-                  onClick={onStartFree}
+                  onClick={() => handleStartFreeClick('CTA: Cadastrar Grátis (Hero)')}
                   className="inline-flex items-center gap-2 px-5 py-3.5 rounded-xl bg-gradient-to-b from-[#FAD04C] to-[#E2AD1E] text-[#07142B] font-bold text-sm hover:brightness-105 transition-all cursor-pointer shadow-md"
                 >
                   <UserPlus className="w-4 h-4" />
@@ -197,7 +225,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onStartFree, onStartPr
                 </button>
                 <button
                   type="button"
-                  onClick={openDirectCheckout}
+                  onClick={() => openDirectCheckout('CTA: Assinar Premium (Hero)')}
                   className="inline-flex items-center gap-2.5 px-4 py-2.5 rounded-xl bg-[#0B1B3A] dark:bg-[#0B1B3A]/85 border-2 border-[#E5B84B] text-white hover:bg-[#132952] transition-colors cursor-pointer text-left"
                 >
                   <Crown className="w-5 h-5 text-[#F5C443] shrink-0" />
@@ -395,7 +423,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onStartFree, onStartPr
 
               <button
                 type="button"
-                onClick={openDirectCheckout}
+                onClick={() => openDirectCheckout('CTA: Quero o Plano Premium (Destaque)')}
                 className="w-full py-3.5 rounded-xl bg-gradient-to-b from-[#FAD04C] to-[#E2AD1E] text-[#07142B] font-extrabold text-sm hover:brightness-105 transition-all inline-flex items-center justify-center gap-2 cursor-pointer shadow-md"
               >
                 Quero o Plano Premium
@@ -456,7 +484,15 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onStartFree, onStartPr
                     <button
                       key={alt.letter}
                       type="button"
-                      onClick={() => setSelectedSample(alt.letter)}
+                      onClick={() => {
+                        setSelectedSample(alt.letter);
+                        void trackVisitEvent({
+                          eventType: 'click',
+                          page: 'landing',
+                          target: 'Interação: Questão de Amostra',
+                          dedupeKey: 'click:landing:sample_question',
+                        });
+                      }}
                       className={`w-full text-left p-4 rounded-xl border transition-colors flex items-start gap-3 cursor-pointer ${style}`}
                     >
                       <span className="font-mono text-xs font-bold w-6 h-6 rounded-md bg-[#0B1B3A] dark:bg-[#E5B84B] text-white dark:text-[#07142B] flex items-center justify-center shrink-0 mt-0.5">
@@ -558,7 +594,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onStartFree, onStartPr
             </div>
             <button
               type="button"
-              onClick={onStartFree}
+              onClick={() => handleStartFreeClick('CTA: Começar gratuitamente (Planos)')}
               className="w-full py-3 rounded-xl border border-[#0B1B3A] dark:border-white/25 text-[#0B1B3A] dark:text-white font-bold text-sm hover:bg-[#0B1B3A] hover:text-white dark:hover:bg-white/10 transition-colors cursor-pointer"
             >
               Começar gratuitamente
@@ -592,7 +628,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onStartFree, onStartPr
             </div>
             <button
               type="button"
-              onClick={openDirectCheckout}
+              onClick={() => openDirectCheckout('CTA: Acesso completo R$ 9,90 (Planos)')}
               className="w-full py-3.5 rounded-xl bg-gradient-to-b from-[#FAD04C] to-[#E2AD1E] text-[#07142B] font-extrabold text-sm hover:brightness-105 transition-all cursor-pointer"
             >
               Quero acesso completo por R$ 9,90/mês
@@ -618,7 +654,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onStartFree, onStartPr
             </div>
             <button
               type="button"
-              onClick={onStartFree}
+              onClick={() => handleStartFreeClick('CTA: Ver todas notícias na plataforma')}
               className="inline-flex items-center gap-1.5 text-xs font-bold text-[#0B1B3A] dark:text-[#F5C443] hover:underline cursor-pointer"
             >
               Ver todas na plataforma

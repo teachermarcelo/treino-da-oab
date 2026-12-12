@@ -15,6 +15,7 @@ import {
   Eye,
   FileCode,
   FileText,
+  Globe,
   KeyRound,
   Link2,
   Lock,
@@ -53,14 +54,17 @@ import { SafeRichText } from '../SafeRichText';
 import { PdfQuestionImporter } from './PdfQuestionImporter';
 import { CalendarTextImporter } from './CalendarTextImporter';
 import { AdminPasswordGate } from './AdminPasswordGate';
+import { TrafficAnalyticsTab } from './TrafficAnalyticsTab';
 import { formatBrDate } from '../../utils/oabCalendarParser';
 import { normalizeQuestionFingerprint } from '../../utils/oabPdfParser';
 import { matchQuestionsForCommentedExam } from '../../utils/examMatching';
+import { getBrazilDateKey } from '../../utils/visitorTracker';
 
 const CURATED_QUESTION_IDS = new Set(CURATED_QUESTIONS.map((q) => q.id));
 
 const ADMIN_TABS: Array<{ id: AdminTab; label: string; icon: React.ComponentType<{ className?: string }> }> = [
   { id: 'visao_geral', label: 'Visão Geral', icon: BarChart3 },
+  { id: 'trafego', label: 'Tráfego & Visitantes', icon: Globe },
   { id: 'usuarios', label: 'Usuários', icon: Users },
   { id: 'questoes', label: 'Questões', icon: BookOpen },
   { id: 'simulados', label: 'Simulados', icon: Activity },
@@ -198,12 +202,15 @@ const AdminPanelInner: React.FC<AdminPanelInnerProps> = ({
     allUsers,
     allSubscriptions,
     auditLogs,
+    siteVisits,
     questions,
     mockExams,
     commentedExams,
     legalUpdates,
     calendarEditions,
     refreshAdminData,
+    refreshSiteVisits,
+    clearOldSiteVisits,
     seedInitialFirestoreCatalog,
     saveQuestion,
     saveQuestionsBatch,
@@ -280,6 +287,13 @@ const AdminPanelInner: React.FC<AdminPanelInnerProps> = ({
     ).length;
     const freeUsers = Math.max(0, totalUsers - premiumUsers);
     const mrr = premiumUsers * 9.9;
+    const cutoff7d = getBrazilDateKey(new Date(Date.now() - 6 * 24 * 60 * 60 * 1000));
+    const recentVisits = siteVisits.filter((v) => v.dateKey >= cutoff7d);
+    const uniqueVisitors7d = new Set(recentVisits.map((v) => v.visitorId)).size;
+    const clicks7d = recentVisits.filter(
+      (v) => v.eventType === 'click' || v.eventType === 'signup_intent' || v.eventType === 'checkout_intent',
+    ).length;
+
     return {
       totalUsers,
       activeUsers,
@@ -290,8 +304,10 @@ const AdminPanelInner: React.FC<AdminPanelInnerProps> = ({
       mocksCount: mockExams.length,
       examsCount: commentedExams.length,
       updatesCount: legalUpdates.length,
+      uniqueVisitors7d,
+      clicks7d,
     };
-  }, [allUsers, commentedExams.length, legalUpdates.length, mockExams.length, questions.length]);
+  }, [allUsers, commentedExams.length, legalUpdates.length, mockExams.length, questions.length, siteVisits]);
 
   const validQuestionIds = useMemo(() => new Set(questions.map((q) => q.id)), [questions]);
   const publishedQuestionsCount = useMemo(
@@ -765,7 +781,21 @@ const AdminPanelInner: React.FC<AdminPanelInnerProps> = ({
       {/* TAB 1: VISÃO GERAL */}
       {activeTab === 'visao_geral' && (
         <div className="space-y-6">
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
+            <button
+              type="button"
+              onClick={() => setActiveTab('trafego')}
+              className="text-left bg-white rounded-xl border border-[#EAB308]/60 hover:border-[#0B1B3A] p-5 transition-colors cursor-pointer"
+            >
+              <div className="flex items-center justify-between">
+                <p className="text-xs font-medium text-slate-500">Visitantes Únicos (7d)</p>
+                <Globe className="w-4 h-4 text-[#B45309]" />
+              </div>
+              <p className="text-2xl font-bold text-[#0B1B3A] mt-1 tabular-nums">{kpis.uniqueVisitors7d}</p>
+              <p className="text-xs text-[#B45309] font-medium mt-1 tabular-nums">
+                {kpis.clicks7d} clique(s) · Ver rastreador →
+              </p>
+            </button>
             <div className="bg-white rounded-xl border border-slate-200 p-5">
               <p className="text-xs font-medium text-slate-500">Usuários cadastrados</p>
               <p className="text-2xl font-bold text-[#0B1B3A] mt-1 tabular-nums">{kpis.totalUsers}</p>
@@ -810,6 +840,16 @@ const AdminPanelInner: React.FC<AdminPanelInnerProps> = ({
             </div>
           </div>
         </div>
+      )}
+
+      {/* TAB 1B: TRÁFEGO & VISITANTES */}
+      {activeTab === 'trafego' && (
+        <TrafficAnalyticsTab
+          visits={siteVisits}
+          onRefresh={refreshSiteVisits}
+          onClearOld={clearOldSiteVisits}
+          onNotify={showToast}
+        />
       )}
 
       {/* TAB 2: USUÁRIOS */}
