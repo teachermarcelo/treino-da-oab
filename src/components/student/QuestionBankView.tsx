@@ -45,6 +45,7 @@ export const QuestionBankView: React.FC<QuestionBankViewProps> = ({
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedMap, setSelectedMap] = useState<Record<string, 'A' | 'B' | 'C' | 'D'>>({});
   const [submittedMap, setSubmittedMap] = useState<Record<string, boolean>>({});
+  const [sessionAnsweredMap, setSessionAnsweredMap] = useState<Record<string, boolean>>({});
   const [retryingMap, setRetryingMap] = useState<Record<string, boolean>>({});
   const [savingId, setSavingId] = useState<string | null>(null);
   const [visibleCount, setVisibleCount] = useState(30);
@@ -67,7 +68,7 @@ export const QuestionBankView: React.FC<QuestionBankViewProps> = ({
       if (disciplineFilter !== 'Todas' && q.discipline !== disciplineFilter) return false;
       if (difficultyFilter !== 'todas' && q.difficulty !== difficultyFilter) return false;
       const ans = answersByQuestion.get(q.id);
-      if (statusFilter === 'nao_respondidas' && ans) return false;
+      if (statusFilter === 'nao_respondidas' && ans && !sessionAnsweredMap[q.id]) return false;
       if (statusFilter === 'respondidas' && !ans) return false;
       if (statusFilter === 'erradas' && (!ans || ans.isCorrect)) return false;
       if (statusFilter === 'acertadas' && (!ans || !ans.isCorrect)) return false;
@@ -78,7 +79,7 @@ export const QuestionBankView: React.FC<QuestionBankViewProps> = ({
       }
       return true;
     });
-  }, [answersByQuestion, difficultyFilter, disciplineFilter, questions, searchTerm, statusFilter]);
+  }, [answersByQuestion, difficultyFilter, disciplineFilter, questions, searchTerm, sessionAnsweredMap, statusFilter]);
 
   const hidingCompleted = statusFilter === 'nao_respondidas';
   const reviewingCompleted = statusFilter === 'respondidas';
@@ -87,6 +88,8 @@ export const QuestionBankView: React.FC<QuestionBankViewProps> = ({
     const chosen = selectedMap[q.id];
     if (!chosen) return;
     setSavingId(q.id);
+    // Keep question visible in the current session even if "Ocultar questões realizadas" is active
+    setSessionAnsweredMap((prev) => ({ ...prev, [q.id]: true }));
     try {
       await recordAnswer(q, chosen);
       setRetryingMap((prev) => ({ ...prev, [q.id]: false }));
@@ -154,6 +157,7 @@ export const QuestionBankView: React.FC<QuestionBankViewProps> = ({
             value={statusFilter}
             onChange={(e) => {
               setStatusFilter(e.target.value as typeof statusFilter);
+              setSessionAnsweredMap({});
               setVisibleCount(30);
             }}
             className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white focus:outline-none focus:border-[#0B1B3A]"
@@ -173,6 +177,7 @@ export const QuestionBankView: React.FC<QuestionBankViewProps> = ({
               type="button"
               onClick={() => {
                 setStatusFilter(hidingCompleted ? 'todas' : 'nao_respondidas');
+                setSessionAnsweredMap({});
                 setVisibleCount(30);
               }}
               className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold border transition-colors cursor-pointer ${
@@ -191,6 +196,7 @@ export const QuestionBankView: React.FC<QuestionBankViewProps> = ({
               type="button"
               onClick={() => {
                 setStatusFilter(reviewingCompleted ? 'todas' : 'respondidas');
+                setSessionAnsweredMap({});
                 setVisibleCount(30);
               }}
               className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold border transition-colors cursor-pointer ${
@@ -222,6 +228,7 @@ export const QuestionBankView: React.FC<QuestionBankViewProps> = ({
                   setDisciplineFilter('Todas');
                   setDifficultyFilter('todas');
                   setStatusFilter('todas');
+                  setSessionAnsweredMap({});
                   setSearchTerm('');
                   setVisibleCount(30);
                 }}
@@ -277,6 +284,23 @@ export const QuestionBankView: React.FC<QuestionBankViewProps> = ({
                   </div>
 
                   <div className="flex items-center gap-2">
+                    {hidingCompleted && sessionAnsweredMap[q.id] && isRevealed && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSessionAnsweredMap((prev) => {
+                            const next = { ...prev };
+                            delete next[q.id];
+                            return next;
+                          });
+                        }}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md text-xs font-medium border border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100 transition-colors cursor-pointer"
+                        title="Ocultar esta questão da lista após ler o comentário"
+                      >
+                        <EyeOff className="w-3.5 h-3.5" />
+                        Ocultar esta
+                      </button>
+                    )}
                     {!locked && existingAns && (
                       <button
                         type="button"
