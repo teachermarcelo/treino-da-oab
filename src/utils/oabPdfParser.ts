@@ -137,8 +137,8 @@ export async function extractTextFromPdfFile(
       const tx = raw.transform as number[];
       const x = tx[4] ?? 0;
       const y = tx[5] ?? 0;
-      // Ignore extreme top/bottom running headers/footers (top 5% / bottom 4.5%)
-      if (y > pageHeight * 0.955 || y < pageHeight * 0.045) continue;
+      // Ignore only extreme top/bottom running edge marks (top 2% / bottom 2%) so compact PDFs never lose Alternative D
+      if (y > pageHeight * 0.98 || y < pageHeight * 0.02) continue;
       rawItems.push({
         str: raw.str,
         x,
@@ -168,14 +168,14 @@ export async function extractTextFromPdfFile(
     }
 
     if (isTwoColumn) {
-      // Spanning headers above columns stay on top; then left column; then right column
+      // Preserve top spanning headers above columns, then left column, right column, and any bottom/mid spanning lines
       const topSpanning = spanningItems.filter((it) => it.y > pageHeight * 0.8);
-      const otherLeft = leftItems;
-      const otherRight = rightItems;
+      const bottomSpanning = spanningItems.filter((it) => it.y <= pageHeight * 0.8);
       const lines = [
         ...groupItemsIntoLines(topSpanning),
-        ...groupItemsIntoLines(otherLeft),
-        ...groupItemsIntoLines(otherRight),
+        ...groupItemsIntoLines(leftItems),
+        ...groupItemsIntoLines(rightItems),
+        ...groupItemsIntoLines(bottomSpanning),
       ];
       pageTexts.push(lines.join('\n'));
     } else {
@@ -776,22 +776,26 @@ function extractAlternatives(blockText: string): {
     working = working.slice(0, commentMatch.index).trim();
   }
 
-  // Extract inline gabarito marker if present
-  const ansMatch = /(?:^|\n)\s*(?:gabarito|resposta(?:\s+correta)?|alternativa\s+correta)\s*[:\-–—]?\s*(?:letra\s*)?\(?([ABCD])\)?\b[^\n]*/i.exec(
-    working,
-  );
+  // Extract inline gabarito marker if present (supports Gabarito, Gab., Resposta, Correta, Alternativa correta)
+  const ansMatch =
+    /(?:^|\n)\s*(?:gabarito(?:\s+(?:oficial|preliminar|definitivo))?|gab\.?|resposta(?:\s+correta)?|resp\.?|alternativa\s+correta|correta)\s*[:\-–—]?\s*(?:letra\s*)?[\(\[]?([ABCD])[\)\]]?\b[^\n]*/i.exec(
+      working,
+    );
   if (ansMatch) {
     inlineAnswer = ansMatch[1].toUpperCase() as 'A' | 'B' | 'C' | 'D';
     working = (working.slice(0, ansMatch.index) + '\n' + working.slice(ansMatch.index + ansMatch[0].length)).trim();
   }
 
-  // Find alternative markers A, B, C, D at line start (or after newline / whitespace)
+  // Find alternative markers A, B, C, D at line start (or inline fallback) across diverse Brazilian exam formats
   const markerPatterns = [
-    // Line-start markers: A) / (A) / a) with optional or mandatory space
-    /(?:^|\n)[ \t]*\(?([A-Da-d])\)[ \t]*/g,
-    /(?:^|\n)[ \t]*([A-D])[ \t]*[.\-–—][ \t]+/g,
-    // Inline fallback: " A) ... B) ... C) ... D) ..."
-    /(?:^|[\n\s])\(?([A-D])\)[ \t]+/g,
+    // Line-start markers: A) / (A) / [A] / a) / • A) with optional space or newline after marker
+    /(?:^|\n)[ \t]*(?:[•▪▸●\-][ \t]*)?[\(\[]?([A-Da-d])[\)\]][ \t\n]*/g,
+    // Line-start markers with dot, dash, or colon: A. / A - / A: / a. (handles pdfjs newline right after "A.")
+    /(?:^|\n)[ \t]*(?:[•▪▸●][ \t]*)?([A-Da-d])[ \t]*[.\-–—:][ \t\n]+/g,
+    // Explicit "Letra A:" / "Alternativa A:" / "Opção A)"
+    /(?:^|\n)[ \t]*(?:letra|alternativa|op[çc][ãa]o)[ \t]+([A-Da-d])[ \t]*[:.\-–—)][ \t\n]*/gi,
+    // Inline fallback: " A) ... B) ... C) ... D) ..." or " (a) ... (b) ... (c) ... (d) ..."
+    /(?:^|[\n\s])[\(\[]?([A-Da-d])[\)\]](?=[ \t]+\S)[ \t]+/g,
   ];
 
   for (const pattern of markerPatterns) {
@@ -806,7 +810,7 @@ function extractAlternatives(blockText: string): {
       });
     }
 
-    // Find the last clean A -> B -> C -> D sequence in the block (avoids false positives like "A) ..." inside text)
+    // Find the last clean A -> B -> C -> D sequence in the block (avoids false positives like "A) ..." inside statement)
     let bestSeq: typeof hits | null = null;
     for (let i = 0; i < hits.length; i++) {
       if (hits[i].letter !== 'A') continue;
@@ -824,6 +828,7 @@ function extractAlternatives(blockText: string): {
     if (bestSeq) {
       const statement = working
         .slice(0, bestSeq[0].index)
+        .replace(/^[\s\-–—.:]+/, '')
         .replace(/\n+/g, ' ')
         .replace(/\s+/g, ' ')
         .trim();
@@ -832,8 +837,15 @@ function extractAlternatives(blockText: string): {
 
       const alternatives = bestSeq.map((cur, idx) => {
         const end = idx < 3 ? bestSeq![idx + 1].index : working.length;
-        const text = working
-          .slice(cur.contentStart, end)
+        let rawAlt = working.slice(cur.contentStart, end);
+        // Strip stray 5th alternative "E)" / "(E)" / "E." if mixed concurso material is imported
+        if (idx === 3) {
+          const eMatch = /(?:^|\n)[ \t]*(?:[•▪▸●\-][ \t]*)?(?:[\(\[]?[Ee][\)\]]|[Ee][ \t]*[.\-–—:])[ \t\n]+/.exec(rawAlt);
+          if (eMatch && eMatch.index >= 4) {
+            rawAlt = rawAlt.slice(0, eMatch.index);
+          }
+        }
+        const text = rawAlt
           .replace(/\n+/g, ' ')
           .replace(/\s+/g, ' ')
           .trim()
@@ -848,6 +860,197 @@ function extractAlternatives(blockText: string): {
   }
 
   return null;
+}
+
+/**
+ * Strategy C fallback: segments questions directly by detecting sequential A -> B -> C -> D
+ * alternative clusters when a PDF lacks standard numbering or mixes unnumbered formats.
+ */
+function segmentByAlternativeClusters(bodyText: string): Array<{ num: number; content: string }> {
+  const markerRegex =
+    /(?:^|\n)[ \t]*(?:[•▪▸●\-][ \t]*)?(?:[\(\[]?([A-Da-d])[\)\]][ \t\n]*|([A-Da-d])[ \t]*[.\-–—:][ \t\n]+)/g;
+  const hits: Array<{ letter: 'A' | 'B' | 'C' | 'D'; index: number; contentStart: number }> = [];
+  let m: RegExpExecArray | null;
+  while ((m = markerRegex.exec(bodyText)) !== null) {
+    const rawLetter = (m[1] || m[2] || '').toUpperCase();
+    if (rawLetter === 'A' || rawLetter === 'B' || rawLetter === 'C' || rawLetter === 'D') {
+      hits.push({ letter: rawLetter, index: m.index, contentStart: m.index + m[0].length });
+    }
+  }
+
+  // Group non-overlapping sequential A -> B -> C -> D clusters
+  const clusters: Array<{ a: number; dContentStart: number }> = [];
+  let cursor = 0;
+  while (cursor < hits.length) {
+    if (hits[cursor].letter !== 'A') {
+      cursor++;
+      continue;
+    }
+    const aHit = hits[cursor];
+    let bIdx = -1;
+    for (let j = cursor + 1; j < hits.length && j <= cursor + 6; j++) {
+      if (hits[j].letter === 'B') {
+        bIdx = j;
+        break;
+      }
+      if (hits[j].letter === 'A') break;
+    }
+    if (bIdx === -1) {
+      cursor++;
+      continue;
+    }
+    let cIdx = -1;
+    for (let j = bIdx + 1; j < hits.length && j <= bIdx + 4; j++) {
+      if (hits[j].letter === 'C') {
+        cIdx = j;
+        break;
+      }
+      if (hits[j].letter === 'A') break;
+    }
+    if (cIdx === -1) {
+      cursor = bIdx + 1;
+      continue;
+    }
+    let dIdx = -1;
+    for (let j = cIdx + 1; j < hits.length && j <= cIdx + 4; j++) {
+      if (hits[j].letter === 'D') {
+        dIdx = j;
+        break;
+      }
+      if (hits[j].letter === 'A') break;
+    }
+    if (dIdx === -1) {
+      cursor = cIdx + 1;
+      continue;
+    }
+    clusters.push({ a: aHit.index, dContentStart: hits[dIdx].contentStart });
+    cursor = dIdx + 1;
+  }
+
+  if (clusters.length === 0) return [];
+
+  const blocks: Array<{ num: number; content: string }> = [];
+  let blockStart = 0;
+
+  for (let i = 0; i < clusters.length; i++) {
+    let blockEnd = bodyText.length;
+    if (i + 1 < clusters.length) {
+      const gapStart = clusters[i].dContentStart;
+      const nextA = clusters[i + 1].a;
+      const gap = bodyText.slice(gapStart, nextA);
+
+      // Find the cleanest boundary between end of alternative D (plus optional gabarito) and start of next statement
+      let splitOffset = -1;
+
+      // Priority 1: explicit header for next question inside the gap
+      const headerInGap =
+        /\n[ \t]*(?:(?:QUEST[ÃA]O|EXERC[ÍI]CIO|PERGUNTA|ITEM|Q\.?)[ \t]*\d+|\d{1,5}[ \t]*[.)\-–—][ \t]+|\((?:FGV|OAB|CESPE|CEBRASPE|VUNESP|FCC|EXAME|\d{1,2}[º°o]))/i.exec(
+          gap,
+        );
+      if (headerInGap && headerInGap.index >= 8) {
+        splitOffset = headerInGap.index;
+      }
+
+      // Priority 2: double newline after an inline gabarito/comment or after D ends with terminal punctuation
+      if (splitOffset === -1) {
+        const blankBreaks = Array.from(gap.matchAll(/\n\s*\n/g));
+        for (const br of blankBreaks) {
+          const idx = br.index ?? 0;
+          if (idx < 10) continue;
+          const remaining = gap.slice(idx).trim();
+          if (remaining.length >= 25) {
+            splitOffset = idx;
+            break;
+          }
+        }
+      }
+
+      // Priority 3: first line break after sentence punctuation (., ?, !, ;) where enough text remains for next statement
+      if (splitOffset === -1) {
+        const lineBreaks = Array.from(gap.matchAll(/[.?!;][ \t]*\n/g));
+        for (const br of lineBreaks) {
+          const idx = (br.index ?? 0) + 1;
+          if (idx < 10) continue;
+          const remaining = gap.slice(idx).trim();
+          if (remaining.length >= 30) {
+            splitOffset = idx;
+            break;
+          }
+        }
+      }
+
+      blockEnd = splitOffset !== -1 ? gapStart + splitOffset : Math.max(gapStart + 10, nextA - Math.floor((nextA - gapStart) * 0.6));
+    }
+
+    const slice = bodyText.slice(blockStart, blockEnd).trim();
+    if (slice.length >= 30) {
+      blocks.push({ num: i + 1, content: slice });
+    }
+    blockStart = blockEnd;
+  }
+
+  return blocks;
+}
+
+/**
+ * Splits large extracted PDF text into clean, question-safe chunks for sequential AI batch processing
+ * (allowing unlimited pages & questions without hitting single-request size or timeout limits).
+ */
+export function splitTextIntoAiChunks(rawInput: string, maxCharsPerChunk = 18000): string[] {
+  const cleaned = cleanExamText(rawInput);
+  if (!cleaned) return [];
+  if (cleaned.length <= maxCharsPerChunk) return [cleaned];
+
+  // Collect likely question-start offsets so we cut cleanly between questions
+  const cutPoints = new Set<number>([0]);
+  const boundaryRegex =
+    /(?:^|\n)[ \t]*(?:(?:QUEST[ÃA]O(?:\s+N[º°o.]?)?|EXERC[ÍI]CIO|PERGUNTA|ITEM|Q\.?|#)[ \t]*0*\d{1,5}\b|0*\d{1,5}[ªº°]\s+QUEST[ÃA]O|0*\d{1,5}(?:[ \t]*[.)\-–—][ \t]+|[ \t]*\n[ \t]*)(?=[(\[0-9"“'‘A-Za-zÁÀÂÃÉÈÊÍÏÓÔÕÖÚÇ]))/gi;
+  let m: RegExpExecArray | null;
+  while ((m = boundaryRegex.exec(cleaned)) !== null) {
+    if (m.index > 0) cutPoints.add(m.index);
+  }
+
+  const sortedCuts = Array.from(cutPoints).sort((a, b) => a - b);
+  const chunks: string[] = [];
+  let chunkStart = 0;
+
+  while (chunkStart < cleaned.length) {
+    const targetEnd = chunkStart + maxCharsPerChunk;
+    if (targetEnd >= cleaned.length) {
+      const tail = cleaned.slice(chunkStart).trim();
+      if (tail.length >= 30) chunks.push(tail);
+      break;
+    }
+
+    // Find the farthest clean question boundary <= targetEnd
+    let chosenCut = -1;
+    for (let i = sortedCuts.length - 1; i >= 0; i--) {
+      const pos = sortedCuts[i];
+      if (pos > chunkStart + Math.floor(maxCharsPerChunk * 0.35) && pos <= targetEnd) {
+        chosenCut = pos;
+        break;
+      }
+    }
+
+    // Fallback to paragraph break (\n\n) or line break (\n) if no explicit header fell in range
+    if (chosenCut === -1) {
+      const paraCut = cleaned.lastIndexOf('\n\n', targetEnd);
+      if (paraCut > chunkStart + Math.floor(maxCharsPerChunk * 0.35)) {
+        chosenCut = paraCut;
+      } else {
+        const lineCut = cleaned.lastIndexOf('\n', targetEnd);
+        chosenCut = lineCut > chunkStart + Math.floor(maxCharsPerChunk * 0.35) ? lineCut : targetEnd;
+      }
+    }
+
+    const piece = cleaned.slice(chunkStart, chosenCut).trim();
+    if (piece.length >= 30) {
+      chunks.push(piece);
+    }
+    chunkStart = chosenCut;
+  }
+
+  return chunks;
 }
 
 /**
@@ -892,7 +1095,7 @@ export function parseOabQuestionsFromText(
     parseGabaritoText(options.gabaritoText).forEach((v, k) => gabaritoMap.set(k, v));
   }
 
-  // Split into question blocks using both strategies and pick whichever yields MORE valid questions
+  // Split into question blocks using 3 complementary strategies and pick whichever yields MORE valid questions
   const buildBlocksFromMatches = (
     matches: Array<{ num: number; start: number; contentStart: number }>,
   ): Array<{ num: number; content: string }> => {
@@ -905,29 +1108,33 @@ export function parseOabQuestionsFromText(
     return out;
   };
 
-  // Strategy A: Explicit "QUESTÃO N" / "Q. N" headers (unlimited digits: 1..99999)
-  const explicitRegex = /(?:^|\n)[ \t]*(?:QUEST[ÃA]O|Q\.?)[ \t]*0*(\d{1,5})\b[ \t]*[:.\-–—)]*[ \t]*/gi;
+  // Strategy A: Explicit headers ("QUESTÃO N", "Questão nº 12", "Q. 1", "EXERCÍCIO 1", "#01", "1ª QUESTÃO")
+  const explicitRegex =
+    /(?:^|\n)[ \t]*(?:(?:QUEST[ÃA]O(?:\s+N[º°o.]?)?|EXERC[ÍI]CIO|PERGUNTA|ITEM|Q\.?|#)[ \t]*0*(\d{1,5})|0*(\d{1,5})[ªº°][ \t]+QUEST[ÃA]O)\b[ \t]*[:.\-–—)]*[ \t]*/gi;
   const explicitMatches: Array<{ num: number; start: number; contentStart: number }> = [];
   let m: RegExpExecArray | null;
   while ((m = explicitRegex.exec(bodyText)) !== null) {
-    const num = Number(m[1]);
+    const num = Number(m[1] || m[2]);
     if (num >= 1 && num <= 99999) {
       explicitMatches.push({ num, start: m.index, contentStart: m.index + m[0].length });
     }
   }
   const explicitBlocks = buildBlocksFromMatches(explicitMatches);
 
-  // Strategy B: Official FGV standalone question number lines ("1\nO advogado...") OR numbered lines ("1. ...", "01) ...", "125. ...")
+  // Strategy B: Numbered lines ("1\n...", "1. (FGV/2024)...", "01) [OAB]...", "125 - ...") including "(", "[", digits
   const numberedRegex =
-    /(?:^|\n)[ \t]*0*(\d{1,5})(?:[ \t]*[.)\-–—][ \t]+|[ \t]*\n[ \t]*)(?=[A-ZÁÀÂÃÉÈÊÍÏÓÔÕÖÚÇ"“])/g;
+    /(?:^|\n)[ \t]*0*(\d{1,5})(?:[ \t]*[.)\-–—][ \t]+|[ \t]*\n[ \t]*)(?=[(\[0-9"“'‘A-Za-zÁÀÂÃÉÈÊÍÏÓÔÕÖÚÇáàâãéèêíïóôõöúç])/g;
   const numMatches: Array<{ num: number; start: number; contentStart: number }> = [];
   while ((m = numberedRegex.exec(bodyText)) !== null) {
     const num = Number(m[1]);
     if (num >= 1 && num <= 99999) {
       const prev = numMatches[numMatches.length - 1];
-      // Allow sequential numbering (1..N) AND clean restart back to 1 for combined multi-exam PDFs
-      const isSequential = !prev || num === prev.num + 1 || (num > prev.num && num - prev.num <= 5);
-      const isNewExamRestart = Boolean(prev && prev.num >= 5 && num === 1);
+      // Guard against standalone 4-digit years (1900..2099) unless strictly sequential after prev
+      const looksLikeYear = num >= 1900 && num <= 2099 && (!prev || num !== prev.num + 1);
+      if (looksLikeYear) continue;
+      // Allow sequential numbering, moderate skips in filtered apostilas (+50), and clean restarts (1..5) for combined exams
+      const isSequential = !prev || num === prev.num + 1 || (num > prev.num && num - prev.num <= 50);
+      const isNewExamRestart = Boolean(prev && prev.num >= 5 && num >= 1 && num <= 5);
       if (isSequential || isNewExamRestart) {
         numMatches.push({ num, start: m.index, contentStart: m.index + m[0].length });
       }
@@ -935,17 +1142,22 @@ export function parseOabQuestionsFromText(
   }
   const numberedBlocks = buildBlocksFromMatches(numMatches);
 
+  // Strategy C: Direct A -> B -> C -> D alternative-cluster segmentation (recovers unnumbered / irregular PDFs)
+  const clusterBlocks = segmentByAlternativeClusters(bodyText);
+
   const countValid = (candidate: Array<{ num: number; content: string }>) =>
     candidate.reduce((acc, blk) => acc + (extractAlternatives(blk.content) ? 1 : 0), 0);
 
-  const explicitValid = countValid(explicitBlocks);
-  const numberedValid = countValid(numberedBlocks);
+  const candidates = [
+    { name: 'explicit', blocks: explicitBlocks, valid: countValid(explicitBlocks) },
+    { name: 'numbered', blocks: numberedBlocks, valid: countValid(numberedBlocks) },
+    { name: 'cluster', blocks: clusterBlocks, valid: countValid(clusterBlocks) },
+  ];
+  candidates.sort((a, b) => b.valid - a.valid);
 
   let blocks: Array<{ num: number; content: string }> = [];
-  if (explicitValid > 0 && explicitValid >= numberedValid) {
-    blocks = explicitBlocks;
-  } else if (numberedValid > 0) {
-    blocks = numberedBlocks;
+  if (candidates[0].valid > 0) {
+    blocks = candidates[0].blocks;
   } else if (bodyText.length > 60) {
     blocks = [{ num: 1, content: bodyText }];
   }

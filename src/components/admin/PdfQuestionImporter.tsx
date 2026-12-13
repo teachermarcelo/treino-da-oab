@@ -21,6 +21,7 @@ import {
   normalizeQuestionFingerprint,
   parseGabaritoText,
   parseOabQuestionsFromText,
+  splitTextIntoAiChunks,
 } from '../../utils/oabPdfParser';
 
 interface ExtractedQuestion {
@@ -57,6 +58,22 @@ interface PdfQuestionImporterProps {
     onProgress?: (done: number, total: number) => void,
   ) => Promise<void>;
   saveMockExam: (m: Omit<MockExam, 'createdAt' | 'updatedAt'>) => Promise<void>;
+  distributeQuestionsIntoAuto80Mocks?: (
+    questionIds: string[],
+    options?: {
+      baseTitle?: string;
+      category?: MockExam['category'];
+      examEdition?: string;
+      year?: number;
+      isFree?: boolean;
+      durationMinutes?: number;
+    },
+  ) => Promise<{
+    completedMocks: number;
+    createdFullMocks: number;
+    pendingRemainder: number;
+    summaryMessage: string;
+  }>;
   saveCommentedExam: (e: Omit<CommentedExam, 'createdAt' | 'updatedAt'>) => Promise<void>;
 }
 
@@ -80,6 +97,7 @@ export const PdfQuestionImporter: React.FC<PdfQuestionImporterProps> = ({
   onSuccess,
   saveQuestionsBatch,
   saveMockExam,
+  distributeQuestionsIntoAuto80Mocks,
   saveCommentedExam,
 }) => {
   const isSimuladoMode = mode === 'simulado';
@@ -98,20 +116,21 @@ export const PdfQuestionImporter: React.FC<PdfQuestionImporterProps> = ({
   // Default to 'local' (100% browser-side, zero AI API key required!)
   const [engineMode, setEngineMode] = useState<'local' | 'ai'>('local');
   const [inputMode, setInputMode] = useState<'pdf' | 'text'>('pdf');
-  const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  const [selectedFiles, setSelectedFiles] = useState<File[]>([]);
   const [gabaritoFile, setGabaritoFile] = useState<File | null>(null);
   const [gabaritoText, setGabaritoText] = useState('');
   const [rawText, setRawText] = useState('');
 
   const [examEdition, setExamEdition] = useState('47º Exame OAB');
   const [year, setYear] = useState(2026);
-  // 0 = Ilimitado (extrai todas as questões do PDF no modo local)
+  // 0 = Ilimitado (extrai todas as questões no modo local e por lotes automáticos no modo IA)
   const [maxQuestions, setMaxQuestions] = useState(0);
   const [generateComments, setGenerateComments] = useState(true);
   const [isFree, setIsFree] = useState(false);
 
   // Auto-generate Mock Exam & Commented Exam toggles
   const [createMock, setCreateMock] = useState(true);
+  const [auto80Mode, setAuto80Mode] = useState(true);
   const [mockTitle, setMockTitle] = useState('');
   const [mockCategory, setMockCategory] = useState<MockExam['category']>('official');
   const [mockDuration, setMockDuration] = useState(300);
@@ -122,6 +141,7 @@ export const PdfQuestionImporter: React.FC<PdfQuestionImporterProps> = ({
   // Extraction state
   const [extracting, setExtracting] = useState(false);
   const [extractStatus, setExtractStatus] = useState('');
+  const cancelExtractionRef = React.useRef(false);
   const [publishing, setPublishing] = useState(false);
   const [publishProgress, setPublishProgress] = useState('');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -132,24 +152,30 @@ export const PdfQuestionImporter: React.FC<PdfQuestionImporterProps> = ({
   const [gabaritoNotes, setGabaritoNotes] = useState('');
   const [expandedIdx, setExpandedIdx] = useState<number | null>(0);
 
-  const fileSizeMb = selectedFile ? selectedFile.size / (1024 * 1024) : 0;
+  const totalSizeMb = selectedFiles.reduce((acc, f) => acc + f.size, 0) / (1024 * 1024);
 
-  const handleFileChange = (file: File | null) => {
+  const handleFilesChange = (fileList: FileList | null) => {
     setErrorMsg(null);
     setInfoMsg(null);
-    if (!file) {
-      setSelectedFile(null);
+    if (!fileList || fileList.length === 0) return;
+    const incoming = Array.from(fileList);
+    const validPdfs = incoming.filter(
+      (f) => f.type === 'application/pdf' || f.name.toLowerCase().endsWith('.pdf'),
+    );
+    if (validPdfs.length === 0) {
+      setErrorMsg('Selecione um ou mais arquivos no formato .pdf.');
       return;
     }
-    if (file.type !== 'application/pdf' && !file.name.toLowerCase().endsWith('.pdf')) {
-      setErrorMsg('Selecione um arquivo no formato .pdf.');
-      return;
-    }
-    if (engineMode === 'ai' && file.size > 10 * 1024 * 1024) {
-      setErrorMsg('No modo IA o limite é 10 MB. Use o Modo Local (Sem API) que lê qualquer tamanho!');
-      return;
-    }
-    setSelectedFile(file);
+    setSelectedFiles((prev) => {
+      const byKey = new Map<string, File>();
+      prev.forEach((f) => byKey.set(`${f.name}_${f.size}`, f));
+      validPdfs.forEach((f) => byKey.set(`${f.name}_${f.size}`, f));
+      return Array.from(byKey.values());
+    });
+  };
+
+  const removeSelectedFile = (idx: number) => {
+    setSelectedFiles((prev) => prev.filter((_, i) => i !== idx));
   };
 
   const handleGabaritoFileChange = async (file: File | null) => {
@@ -197,176 +223,390 @@ export const PdfQuestionImporter: React.FC<PdfQuestionImporterProps> = ({
   };
 
   const handleExtractLocal = async () => {
-    let sourceText = rawText.trim();
-    const sourceFileName = selectedFile?.name || `${examEdition.trim() || 'prova-oab'}.txt`;
+    const targetCap = maxQuestions > 0 ? maxQuestions : Number.POSITIVE_INFINITY;
+    const seenSession = new Set<string>();
+    const combinedQuestions: ExtractedQuestion[] = [];
+    let totalDetectedAnswers = 0;
+    let totalDbDuplicates = 0;
+    let totalInFileDuplicates = 0;
+    let firstEdition = examEdition.trim();
+    let firstYear = year;
+    let firstExamTitle = '';
+    const allSkipped: number[] = [];
 
     if (inputMode === 'pdf') {
-      if (!selectedFile) {
-        setErrorMsg('Selecione o arquivo PDF da prova antes de extrair.');
+      if (selectedFiles.length === 0) {
+        setErrorMsg('Selecione ao menos um arquivo PDF da prova antes de extrair.');
         return;
       }
-      setExtractStatus('Lendo páginas do PDF no navegador (sem API)...');
-      sourceText = await extractTextFromPdfFile(selectedFile, (page, total) => {
-        setExtractStatus(`Lendo página ${page} de ${total} localmente...`);
-      });
-      if (sourceText.trim().length < 40) {
-        throw new Error(
-          'Este PDF parece ser composto apenas por imagens escaneadas (sem camada de texto selecionável). Copie o texto com OCR ou use um PDF oficial digital (como os cadernos da FGV/OAB).',
-        );
+
+      for (let fIdx = 0; fIdx < selectedFiles.length; fIdx++) {
+        if (cancelExtractionRef.current || combinedQuestions.length >= targetCap) break;
+        const file = selectedFiles[fIdx];
+        const filePrefix = selectedFiles.length > 1 ? `Arquivo ${fIdx + 1}/${selectedFiles.length} (${file.name.slice(0, 26)}) · ` : '';
+
+        setExtractStatus(`${filePrefix}Lendo páginas do PDF localmente...`);
+        const sourceText = await extractTextFromPdfFile(file, (page, total) => {
+          setExtractStatus(`${filePrefix}Página ${page} de ${total}...`);
+        });
+
+        if (sourceText.trim().length < 40) {
+          if (selectedFiles.length === 1) {
+            throw new Error(
+              'Este PDF parece ser composto apenas por imagens escaneadas (sem camada de texto selecionável). Use o Modo Com IA (para PDFs escaneados até 3,5 MB) ou copie o texto com OCR.',
+            );
+          }
+          continue;
+        }
+
+        setExtractStatus(`${filePrefix}Extraindo enunciados, alternativas A–D e gabarito...`);
+        const remainingCap = Number.isFinite(targetCap)
+          ? Math.max(1, targetCap - combinedQuestions.length)
+          : 0;
+        const result = parseOabQuestionsFromText(sourceText, {
+          examEdition: examEdition.trim(),
+          year,
+          fileName: file.name,
+          gabaritoText,
+          maxQuestions: remainingCap,
+        });
+
+        if (fIdx === 0) {
+          firstEdition = result.examEdition;
+          firstYear = result.year;
+          firstExamTitle = result.examTitle;
+        }
+        totalInFileDuplicates += result.duplicateInFileCount;
+        if (selectedFiles.length === 1) {
+          allSkipped.push(...result.skippedQuestionNumbers);
+        }
+
+        for (const q of result.questions) {
+          if (combinedQuestions.length >= targetCap) break;
+          const fp = normalizeQuestionFingerprint(q.statement);
+          if (fp.length >= 20 && seenSession.has(fp)) {
+            totalInFileDuplicates++;
+            continue;
+          }
+          if (fp.length >= 20) seenSession.add(fp);
+
+          const matchRef = fp.length >= 20 ? existingFingerprints.get(fp) : undefined;
+          if (matchRef) totalDbDuplicates++;
+          if (q.hasDetectedAnswer) totalDetectedAnswers++;
+
+          combinedQuestions.push({
+            ...q,
+            questionNumber: selectedFiles.length > 1 ? combinedQuestions.length + 1 : q.questionNumber,
+            isDuplicateInDb: Boolean(matchRef),
+            duplicateSourceRef: matchRef,
+            selected: !matchRef,
+          });
+        }
       }
-    } else if (sourceText.length < 30) {
-      setErrorMsg('Cole o texto das questões (mínimo 30 caracteres).');
-      return;
+    } else {
+      const sourceText = rawText.trim();
+      if (sourceText.length < 30) {
+        setErrorMsg('Cole o texto das questões (mínimo 30 caracteres).');
+        return;
+      }
+      setExtractStatus('Separando enunciados, alternativas A–D, disciplinas e gabarito...');
+      const result = parseOabQuestionsFromText(sourceText, {
+        examEdition: examEdition.trim(),
+        year,
+        fileName: `${examEdition.trim() || 'prova-oab'}.txt`,
+        gabaritoText,
+        maxQuestions,
+      });
+      firstEdition = result.examEdition;
+      firstYear = result.year;
+      firstExamTitle = result.examTitle;
+      totalInFileDuplicates = result.duplicateInFileCount;
+      allSkipped.push(...result.skippedQuestionNumbers);
+
+      for (const q of result.questions) {
+        const fp = normalizeQuestionFingerprint(q.statement);
+        const matchRef = fp.length >= 20 ? existingFingerprints.get(fp) : undefined;
+        if (matchRef) totalDbDuplicates++;
+        if (q.hasDetectedAnswer) totalDetectedAnswers++;
+        combinedQuestions.push({
+          ...q,
+          isDuplicateInDb: Boolean(matchRef),
+          duplicateSourceRef: matchRef,
+          selected: !matchRef,
+        });
+      }
     }
 
-    setExtractStatus('Separando enunciados, alternativas A–D, disciplinas e gabarito...');
-    const result = parseOabQuestionsFromText(sourceText, {
-      examEdition: examEdition.trim(),
-      year,
-      fileName: sourceFileName,
-      gabaritoText,
-      maxQuestions,
-    });
-
-    if (result.questions.length === 0) {
+    if (combinedQuestions.length === 0) {
       throw new Error(
-        'Não foi possível identificar questões no formato A), B), C), D). Verifique se o PDF possui enunciados seguidos de 4 alternativas ou cole o texto na aba "Colar texto".',
+        'Não foi possível identificar questões no formato A), B), C), D). Verifique se o PDF possui enunciados seguidos de 4 alternativas ou teste o Modo Com IA.',
       );
     }
 
-    let dbDuplicateCount = 0;
-    const taggedQuestions: ExtractedQuestion[] = result.questions.map((q) => {
-      const fp = normalizeQuestionFingerprint(q.statement);
-      const matchRef = fp.length >= 20 ? existingFingerprints.get(fp) : undefined;
-      if (matchRef) dbDuplicateCount++;
-      return {
-        ...q,
-        isDuplicateInDb: Boolean(matchRef),
-        duplicateSourceRef: matchRef,
-        // Auto-deselect questions already present in the bank so duplicates aren't re-imported
-        selected: !matchRef,
-      };
-    });
+    const finalEdition = firstEdition || examEdition.trim() || 'Exame OAB';
+    const finalYear = firstYear || year;
+    const filesLabel = selectedFiles.length > 1 ? ` (${selectedFiles.length} PDFs)` : '';
 
-    setExtracted(taggedQuestions);
+    setExtracted(combinedQuestions);
     setPreviewLimit(50);
-    setSummaryText(result.summary);
-    setGabaritoNotes(result.gabaritoNotes);
-    setExamEdition(result.examEdition);
-    setYear(result.year);
-    setMockTitle(result.examTitle);
-    setMockDuration(
-      result.questions.length >= 60
-        ? Math.min(1440, Math.max(300, Math.round(result.questions.length * 3.75)))
-        : Math.max(15, result.questions.length * 4),
+    setSummaryText(
+      `${combinedQuestions.length} questões extraídas diretamente${filesLabel} (modo local, sem API) referentes a ${finalEdition}.`,
     );
-    setCommentedTitle(`${result.examEdition} — Prova Comentada`);
+    setGabaritoNotes(
+      combinedQuestions
+        .map((q) => `Q${String(q.questionNumber).padStart(2, '0')}: ${q.correctOption}`)
+        .join(' · ')
+        .slice(0, 3900),
+    );
+    setExamEdition(finalEdition);
+    setYear(finalYear);
+    setMockTitle(firstExamTitle || `Simulado Oficial — ${finalEdition} (${finalYear})`);
+    setMockDuration(
+      combinedQuestions.length >= 60
+        ? Math.min(1440, Math.max(300, Math.round(combinedQuestions.length * 3.75)))
+        : Math.max(15, combinedQuestions.length * 4),
+    );
+    setCommentedTitle(`${finalEdition} — Prova Comentada`);
     setExpandedIdx(0);
 
     const dupNotes: string[] = [];
-    if (dbDuplicateCount > 0) {
-      dupNotes.push(`${dbDuplicateCount} já existente(s) no banco desmarcada(s) automaticamente`);
+    if (totalDbDuplicates > 0) {
+      dupNotes.push(`${totalDbDuplicates} já existente(s) no banco desmarcada(s) automaticamente`);
     }
-    if (result.duplicateInFileCount > 0) {
-      dupNotes.push(`${result.duplicateInFileCount} repetida(s) dentro do próprio PDF ignorada(s)`);
+    if (totalInFileDuplicates > 0) {
+      dupNotes.push(`${totalInFileDuplicates} repetida(s) ignorada(s)`);
     }
     const dupSuffix = dupNotes.length > 0 ? ` · ${dupNotes.join(' · ')}` : '';
 
     const gapWarning =
-      result.skippedQuestionNumbers.length > 0
-        ? ` · Atenção: faltou extrair ${result.skippedQuestionNumbers
+      allSkipped.length > 0
+        ? ` · Atenção: faltou extrair ${allSkipped
             .slice(0, 12)
             .map((n) => `Q${n}`)
-            .join(', ')}${result.skippedQuestionNumbers.length > 12 ? '...' : ''}.`
+            .join(', ')}${allSkipped.length > 12 ? '...' : ''}.`
         : '';
 
-    if (result.detectedAnswersCount > 0) {
-      setInfoMsg(
-        `${result.questions.length} questões contabilizadas localmente sem API (${result.detectedAnswersCount} com gabarito identificado)${dupSuffix}${gapWarning}`,
-      );
-    } else {
-      setInfoMsg(
-        `${result.questions.length} questões contabilizadas localmente sem API${dupSuffix}${gapWarning}`,
-      );
-    }
+    setInfoMsg(
+      `${combinedQuestions.length} questões extraídas localmente${filesLabel}${
+        totalDetectedAnswers > 0 ? ` (${totalDetectedAnswers} com gabarito identificado)` : ''
+      }${dupSuffix}${gapWarning}`,
+    );
   };
 
   const handleExtractAi = async () => {
-    const payload: Record<string, unknown> = {
-      examEdition: examEdition.trim(),
-      year,
-      maxQuestions: maxQuestions > 0 ? Math.min(40, maxQuestions) : 40,
-      generateComments,
-    };
-    if (inputMode === 'pdf' && selectedFile) {
-      payload.pdfBase64 = await fileToBase64(selectedFile);
-      payload.fileName = selectedFile.name;
+    const targetCap = maxQuestions > 0 ? maxQuestions : Number.POSITIVE_INFINITY;
+    const workItems: Array<
+      | { kind: 'text'; fileName: string; text: string }
+      | { kind: 'pdfBase64'; fileName: string; file: File }
+    > = [];
+
+    if (inputMode === 'pdf') {
+      if (selectedFiles.length === 0) {
+        setErrorMsg('Selecione ao menos um arquivo PDF antes de extrair com IA.');
+        return;
+      }
+
+      // Extract text locally in the browser first so ANY PDF size (50MB, 300+ pages, multiple files)
+      // bypasses server upload limits and splits cleanly into fast AI batches!
+      for (let fIdx = 0; fIdx < selectedFiles.length; fIdx++) {
+        if (cancelExtractionRef.current) break;
+        const file = selectedFiles[fIdx];
+        const filePrefix = selectedFiles.length > 1 ? `Arquivo ${fIdx + 1}/${selectedFiles.length} · ` : '';
+        setExtractStatus(`${filePrefix}Lendo texto de "${file.name.slice(0, 28)}" para dividir em lotes de IA...`);
+        let extractedText = '';
+        try {
+          extractedText = await extractTextFromPdfFile(file, (page, total) => {
+            setExtractStatus(`${filePrefix}Preparando página ${page} de ${total} para IA...`);
+          });
+        } catch {
+          extractedText = '';
+        }
+
+        if (extractedText.trim().length >= 40) {
+          const chunks = splitTextIntoAiChunks(extractedText, 16000);
+          chunks.forEach((chunk) => {
+            workItems.push({ kind: 'text', fileName: file.name, text: chunk });
+          });
+        } else {
+          // Scanned image PDF fallback (direct multimodal upload up to 3.5 MB)
+          if (file.size > 3.5 * 1024 * 1024) {
+            throw new Error(
+              `O arquivo "${file.name}" parece ser um PDF escaneado (imagem) acima de 3,5 MB. Divida-o em partes menores ou use um PDF com texto selecionável.`,
+            );
+          }
+          workItems.push({ kind: 'pdfBase64', fileName: file.name, file });
+        }
+      }
     } else {
-      payload.rawText = rawText.trim();
-      payload.fileName = `${examEdition.trim() || 'prova-oab'}.txt`;
+      const trimmed = rawText.trim();
+      if (trimmed.length < 30) {
+        setErrorMsg('Cole o texto das questões (mínimo 30 caracteres).');
+        return;
+      }
+      const chunks = splitTextIntoAiChunks(trimmed, 16000);
+      chunks.forEach((chunk) => {
+        workItems.push({
+          kind: 'text',
+          fileName: `${examEdition.trim() || 'prova-oab'}.txt`,
+          text: chunk,
+        });
+      });
     }
 
-    setExtractStatus('Enviando para análise com IA Gemini...');
-    const res = await authFetch('/api/admin/import-pdf', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    });
-
-    const contentType = res.headers.get('content-type') || '';
-    if (!contentType.includes('application/json')) {
-      throw new Error(
-        'A API de IA não está configurada neste domínio (GEMINI_API_KEY ausente). Troque para o "Modo Local (Sem API)" acima — ele funciona imediatamente sem chave!',
-      );
-    }
-
-    const data = (await res.json()) as {
-      error?: string;
-      examTitle?: string;
-      examEdition?: string;
-      year?: number;
-      summary?: string;
-      gabaritoNotes?: string;
-      questions?: Array<Omit<ExtractedQuestion, 'selected' | 'questionNumber'>>;
-    };
-
-    if (!res.ok) {
-      throw new Error(data.error || 'Falha ao extrair questões com IA.');
+    if (workItems.length === 0) {
+      throw new Error('Nenhum conteúdo legível encontrado para enviar à IA.');
     }
 
     const seenInAi = new Set<string>();
     const items: ExtractedQuestion[] = [];
-    (data.questions || []).forEach((q, idx) => {
-      const fp = normalizeQuestionFingerprint(q.statement);
-      if (fp.length >= 20 && seenInAi.has(fp)) return;
-      seenInAi.add(fp);
-      const matchRef = fp.length >= 20 ? existingFingerprints.get(fp) : undefined;
-      items.push({
-        ...q,
-        questionNumber: idx + 1,
-        hasDetectedAnswer: true,
-        isDuplicateInDb: Boolean(matchRef),
-        duplicateSourceRef: matchRef,
-        selected: !matchRef,
-      });
-    });
-    if (items.length === 0) {
-      throw new Error('Nenhuma questão foi identificada neste material.');
+    let dbDuplicateCount = 0;
+    let inBatchDuplicateCount = 0;
+    let failedBatches = 0;
+    let lastErrorMessage = '';
+    let detectedEdition = examEdition.trim();
+    let detectedYear = year;
+    let detectedTitle = '';
+
+    for (let batchIdx = 0; batchIdx < workItems.length; batchIdx++) {
+      if (cancelExtractionRef.current || items.length >= targetCap) break;
+
+      const work = workItems[batchIdx];
+      const remaining = Number.isFinite(targetCap) ? Math.max(1, targetCap - items.length) : 80;
+      const batchMax = Math.min(80, remaining);
+
+      setExtractStatus(
+        `Lote ${batchIdx + 1} de ${workItems.length} com IA${
+          items.length > 0 ? ` — ${items.length} questões extraídas até agora...` : '...'
+        }`,
+      );
+
+      const payload: Record<string, unknown> = {
+        examEdition: examEdition.trim(),
+        year,
+        maxQuestions: batchMax,
+        generateComments,
+        gabaritoText: gabaritoText.trim() || undefined,
+        fileName: work.fileName,
+      };
+
+      if (work.kind === 'pdfBase64') {
+        payload.pdfBase64 = await fileToBase64(work.file);
+      } else {
+        payload.rawText = work.text;
+      }
+
+      try {
+        const res = await authFetch('/api/admin/import-pdf', {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        });
+
+        const contentType = res.headers.get('content-type') || '';
+        if (!contentType.includes('application/json')) {
+          throw new Error(
+            'A API de IA não está configurada neste domínio (GEMINI_API_KEY ausente). Troque para o "Modo Local (Sem API)" acima — ele funciona imediatamente sem chave!',
+          );
+        }
+
+        const data = (await res.json()) as {
+          error?: string;
+          examTitle?: string;
+          examEdition?: string;
+          year?: number;
+          summary?: string;
+          gabaritoNotes?: string;
+          questions?: Array<Omit<ExtractedQuestion, 'selected' | 'questionNumber'>>;
+        };
+
+        if (!res.ok) {
+          // Non-recoverable config/auth errors abort immediately
+          if (res.status === 401 || res.status === 403 || res.status === 503) {
+            throw new Error(data.error || 'Falha de autenticação ou configuração da API de IA.');
+          }
+          failedBatches++;
+          lastErrorMessage = data.error || `Lote ${batchIdx + 1} sem questões legíveis.`;
+          continue;
+        }
+
+        if (!detectedTitle && data.examTitle) detectedTitle = data.examTitle;
+        if (batchIdx === 0 && data.examEdition) detectedEdition = data.examEdition;
+        if (batchIdx === 0 && data.year) detectedYear = data.year;
+
+        (data.questions || []).forEach((q) => {
+          if (items.length >= targetCap) return;
+          const fp = normalizeQuestionFingerprint(q.statement);
+          if (fp.length >= 20 && seenInAi.has(fp)) {
+            inBatchDuplicateCount++;
+            return;
+          }
+          if (fp.length >= 20) seenInAi.add(fp);
+          const matchRef = fp.length >= 20 ? existingFingerprints.get(fp) : undefined;
+          if (matchRef) dbDuplicateCount++;
+          items.push({
+            ...q,
+            questionNumber: items.length + 1,
+            hasDetectedAnswer: true,
+            isDuplicateInDb: Boolean(matchRef),
+            duplicateSourceRef: matchRef,
+            selected: !matchRef,
+          });
+        });
+      } catch (batchErr: unknown) {
+        const msg = batchErr instanceof Error ? batchErr.message : 'Erro de rede no lote de IA.';
+        // Abort immediately if API key missing or unauthorized and nothing extracted yet
+        if (items.length === 0 && (msg.includes('GEMINI_API_KEY') || msg.includes('Autenticação') || msg.includes('Administrador'))) {
+          throw batchErr;
+        }
+        failedBatches++;
+        lastErrorMessage = msg;
+      }
     }
 
+    if (items.length === 0) {
+      throw new Error(lastErrorMessage || 'Nenhuma questão foi identificada neste material.');
+    }
+
+    const finalEdition = detectedEdition || examEdition.trim() || 'Exame OAB';
+    const finalYear = detectedYear || year;
+
     setExtracted(items);
-    setSummaryText(data.summary || '');
-    setGabaritoNotes(data.gabaritoNotes || '');
-    if (data.examEdition) setExamEdition(data.examEdition);
-    if (data.year) setYear(data.year);
-    setMockTitle(data.examTitle || `Simulado — ${data.examEdition || examEdition}`);
-    setMockDuration(Math.max(15, Math.min(300, items.length * 4)));
-    setCommentedTitle(`${data.examEdition || examEdition} — Prova Comentada`);
+    setPreviewLimit(50);
+    setSummaryText(
+      `${items.length} questões extraídas e estruturadas automaticamente via IA em ${workItems.length} lote(s).`,
+    );
+    setGabaritoNotes(
+      items
+        .map((q) => `Q${String(q.questionNumber).padStart(2, '0')}: ${q.correctOption}`)
+        .join(' · ')
+        .slice(0, 3900),
+    );
+    setExamEdition(finalEdition);
+    setYear(finalYear);
+    setMockTitle(detectedTitle || `Simulado — ${finalEdition} (${finalYear})`);
+    setMockDuration(
+      items.length >= 60
+        ? Math.min(1440, Math.max(300, Math.round(items.length * 3.75)))
+        : Math.max(15, items.length * 4),
+    );
+    setCommentedTitle(`${finalEdition} — Prova Comentada`);
     setExpandedIdx(0);
+
+    const notes: string[] = [];
+    if (workItems.length > 1) notes.push(`${workItems.length} lotes processados`);
+    if (dbDuplicateCount > 0) notes.push(`${dbDuplicateCount} repetida(s) no banco desmarcada(s)`);
+    if (inBatchDuplicateCount > 0) notes.push(`${inBatchDuplicateCount} duplicada(s) ignorada(s)`);
+    if (cancelExtractionRef.current) notes.push('extração pausada pelo administrador');
+    if (failedBatches > 0) notes.push(`${failedBatches} lote(s) ignorado(s) por falha temporária`);
+
+    setInfoMsg(
+      `${items.length} questões extraídas com IA${notes.length > 0 ? ` · ${notes.join(' · ')}` : ''}`,
+    );
   };
 
   const handleExtract = async () => {
     setErrorMsg(null);
     setInfoMsg(null);
+    cancelExtractionRef.current = false;
     setExtracting(true);
     try {
       if (engineMode === 'local') {
@@ -379,6 +619,7 @@ export const PdfQuestionImporter: React.FC<PdfQuestionImporterProps> = ({
     } finally {
       setExtracting(false);
       setExtractStatus('');
+      cancelExtractionRef.current = false;
     }
   };
 
@@ -431,30 +672,43 @@ export const PdfQuestionImporter: React.FC<PdfQuestionImporterProps> = ({
       const createdArtifacts: string[] = [`${savedIds.length} questão(ões) no Banco`];
 
       if (createMock && savedIds.length > 0) {
-        const MAX_MOCK_IDS = 2000;
-        const baseTitle = (mockTitle.trim() || `Simulado — ${examEdition}`).slice(0, 165);
-        const totalParts = Math.ceil(savedIds.length / MAX_MOCK_IDS);
-        for (let part = 0; part < totalParts; part++) {
-          const partIds = savedIds.slice(part * MAX_MOCK_IDS, (part + 1) * MAX_MOCK_IDS);
-          setPublishProgress(
-            totalParts > 1
-              ? `Criando Simulado (Parte ${part + 1} de ${totalParts})...`
-              : 'Criando Simulado vinculado às questões...',
-          );
-          await saveMockExam({
-            id: `mock_pdf_${Date.now()}_${part + 1}`,
-            title: totalParts > 1 ? `${baseTitle} (Parte ${part + 1})` : baseTitle,
+        if (auto80Mode && distributeQuestionsIntoAuto80Mocks) {
+          setPublishProgress('Organizando automaticamente em Simulados de 80 questões (5h)...');
+          const distResult = await distributeQuestionsIntoAuto80Mocks(savedIds, {
+            baseTitle: mockTitle.trim() || `Simulado Oficial — ${examEdition}`,
             category: mockCategory,
             examEdition: examEdition.trim().slice(0, 60),
             year,
-            durationMinutes: Math.max(10, Math.min(1440, Number(mockDuration) || 300)),
-            questionIds: partIds,
             isFree,
-            published: true,
-            version: 1,
+            durationMinutes: Math.max(10, Math.min(1440, Number(mockDuration) || 300)),
           });
+          createdArtifacts.push(distResult.summaryMessage);
+        } else {
+          const MAX_MOCK_IDS = 2000;
+          const baseTitle = (mockTitle.trim() || `Simulado — ${examEdition}`).slice(0, 165);
+          const totalParts = Math.ceil(savedIds.length / MAX_MOCK_IDS);
+          for (let part = 0; part < totalParts; part++) {
+            const partIds = savedIds.slice(part * MAX_MOCK_IDS, (part + 1) * MAX_MOCK_IDS);
+            setPublishProgress(
+              totalParts > 1
+                ? `Criando Simulado (Parte ${part + 1} de ${totalParts})...`
+                : 'Criando Simulado vinculado às questões...',
+            );
+            await saveMockExam({
+              id: `mock_pdf_${Date.now()}_${part + 1}`,
+              title: totalParts > 1 ? `${baseTitle} (Parte ${part + 1})` : baseTitle,
+              category: mockCategory,
+              examEdition: examEdition.trim().slice(0, 60),
+              year,
+              durationMinutes: Math.max(10, Math.min(1440, Number(mockDuration) || 300)),
+              questionIds: partIds,
+              isFree,
+              published: true,
+              version: 1,
+            });
+          }
+          createdArtifacts.push(totalParts > 1 ? `${totalParts} Simulados` : '1 Simulado');
         }
-        createdArtifacts.push(totalParts > 1 ? `${totalParts} Simulados` : '1 Simulado');
       }
 
       if (createCommented && savedIds.length > 0) {
@@ -557,7 +811,6 @@ export const PdfQuestionImporter: React.FC<PdfQuestionImporterProps> = ({
             type="button"
             onClick={() => {
               setEngineMode('ai');
-              setMaxQuestions((m) => (m === 0 ? 40 : Math.min(40, m)));
               setErrorMsg(null);
             }}
             className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-md font-semibold transition-colors cursor-pointer ${
@@ -567,7 +820,7 @@ export const PdfQuestionImporter: React.FC<PdfQuestionImporterProps> = ({
             }`}
           >
             <Sparkles className="w-3.5 h-3.5 text-[#F5C443]" />
-            Com IA (Opcional · Requer API)
+            Com IA em Lotes (Ilimitado · Com Comentários)
           </button>
         </div>
 
@@ -580,7 +833,7 @@ export const PdfQuestionImporter: React.FC<PdfQuestionImporterProps> = ({
             }`}
           >
             <Upload className="w-3.5 h-3.5" />
-            Arquivo PDF
+            Arquivo(s) PDF
           </button>
           <button
             type="button"
@@ -598,28 +851,63 @@ export const PdfQuestionImporter: React.FC<PdfQuestionImporterProps> = ({
       {/* Input Area */}
       {inputMode === 'pdf' ? (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
-          {/* Exam PDF */}
-          <label className="flex flex-col items-center justify-center border-2 border-dashed border-slate-300 hover:border-[#0B1B3A] rounded-xl p-5 bg-white transition-colors cursor-pointer text-center">
-            <Upload className="w-6 h-6 text-[#0B1B3A] mb-1.5" />
-            <span className="text-sm font-semibold text-[#0B1B3A]">
-              {selectedFile
-                ? selectedFile.name
-                : isSimuladoMode
-                ? '1. Selecionar PDF do Simulado / Prova OAB'
-                : '1. Selecionar PDF da Prova OAB'}
-            </span>
-            <span className="text-xs text-slate-500 mt-1">
-              {selectedFile
-                ? `${fileSizeMb.toFixed(2)} MB · Leitura ${engineMode === 'local' ? '100% local (sem limite)' : 'via IA'}`
-                : 'Caderno oficial FGV (1 ou 2 colunas), simulados ou apostilas em PDF'}
-            </span>
-            <input
-              type="file"
-              accept="application/pdf,.pdf"
-              className="hidden"
-              onChange={(e) => handleFileChange(e.target.files?.[0] || null)}
-            />
-          </label>
+          {/* Multi-Exam PDF Picker */}
+          <div className="flex flex-col border-2 border-dashed border-slate-300 hover:border-[#0B1B3A] rounded-xl p-4 bg-white transition-colors">
+            <label className="flex flex-col items-center justify-center py-2 cursor-pointer text-center">
+              <Upload className="w-6 h-6 text-[#0B1B3A] mb-1.5" />
+              <span className="text-sm font-semibold text-[#0B1B3A]">
+                {selectedFiles.length === 0
+                  ? isSimuladoMode
+                    ? '1. Selecionar PDF(s) do Simulado / Prova OAB'
+                    : '1. Selecionar 1 ou vários PDFs de Provas / Apostilas'
+                  : `${selectedFiles.length} PDF(s) selecionado(s) · Adicionar mais`}
+              </span>
+              <span className="text-xs text-slate-500 mt-1">
+                {selectedFiles.length > 0
+                  ? `${totalSizeMb.toFixed(2)} MB no total · ${
+                      engineMode === 'local'
+                        ? 'Leitura 100% local sem limite de tamanho ou questões'
+                        : 'Divisão automática em lotes para IA (sem limite de páginas)'
+                    }`
+                  : 'Aceita vários arquivos de uma vez (1 ou 2 colunas, apostilas gigantes ou provas FGV)'}
+              </span>
+              <input
+                type="file"
+                accept="application/pdf,.pdf"
+                multiple
+                className="hidden"
+                onChange={(e) => {
+                  handleFilesChange(e.target.files);
+                  e.target.value = '';
+                }}
+              />
+            </label>
+            {selectedFiles.length > 0 && (
+              <div className="mt-2 pt-2 border-t border-slate-100 space-y-1 max-h-28 overflow-y-auto">
+                {selectedFiles.map((file, idx) => (
+                  <div
+                    key={`${file.name}_${file.size}_${idx}`}
+                    className="flex items-center justify-between gap-2 text-[11px] bg-slate-50 rounded-md px-2.5 py-1 border border-slate-200/70"
+                  >
+                    <span className="truncate font-medium text-[#0B1B3A]">{file.name}</span>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <span className="text-slate-500 tabular-nums">
+                        {(file.size / (1024 * 1024)).toFixed(2)} MB
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => removeSelectedFile(idx)}
+                        className="text-slate-400 hover:text-red-600 cursor-pointer"
+                        aria-label={`Remover ${file.name}`}
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
 
           {/* Optional Gabarito PDF / Text */}
           <div className="rounded-xl border border-slate-200 bg-white p-4 space-y-2.5 flex flex-col justify-between">
@@ -716,14 +1004,13 @@ export const PdfQuestionImporter: React.FC<PdfQuestionImporterProps> = ({
             onChange={(e) => setMaxQuestions(Number(e.target.value))}
             className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm"
           >
-            {engineMode === 'local' && (
-              <option value={0}>Ilimitado (todas do PDF)</option>
-            )}
-            <option value={20}>Até 20 questões</option>
+            <option value={0}>Ilimitado (todas do(s) PDF(s))</option>
             <option value={40}>Até 40 questões</option>
-            {engineMode === 'local' && <option value={80}>Até 80 questões</option>}
-            {engineMode === 'local' && <option value={200}>Até 200 questões</option>}
-            {engineMode === 'local' && <option value={500}>Até 500 questões</option>}
+            <option value={80}>Até 80 questões</option>
+            <option value={200}>Até 200 questões</option>
+            <option value={500}>Até 500 questões</option>
+            <option value={1000}>Até 1.000 questões</option>
+            <option value={2000}>Até 2.000 questões</option>
           </select>
         </div>
         <div className="flex flex-col justify-end gap-2 pb-1 text-xs font-medium text-slate-700">
@@ -767,32 +1054,45 @@ export const PdfQuestionImporter: React.FC<PdfQuestionImporterProps> = ({
         <span className="text-xs text-slate-500">
           {extractStatus ||
             (engineMode === 'local'
-              ? 'Processamento 100% no seu navegador: funciona sem API, sem custo e sem limite de tamanho.'
-              : 'Requer variável GEMINI_API_KEY configurada no servidor.')}
+              ? 'Processamento 100% no navegador: aceita múltiplos PDFs sem limite de tamanho ou questões.'
+              : 'Lê o PDF no navegador e envia em lotes automáticos para a IA — extrai provas inteiras e apostilas grandes sem limite.')}
         </span>
-        <button
-          type="button"
-          disabled={extracting || publishing}
-          onClick={() => void handleExtract()}
-          className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-[#0B1B3A] hover:bg-[#132952] text-white text-xs font-bold transition-colors cursor-pointer disabled:opacity-50"
-        >
-          {extracting ? (
-            <>
-              <Loader2 className="w-4 h-4 animate-spin text-[#F5C443]" />
-              {extractStatus || 'Extraindo questões...'}
-            </>
-          ) : engineMode === 'local' ? (
-            <>
-              <Cpu className="w-4 h-4 text-[#F5C443]" />
-              Extrair Questões do PDF (Sem API)
-            </>
-          ) : (
-            <>
-              <Sparkles className="w-4 h-4 text-[#F5C443]" />
-              Extrair e Comentar com IA
-            </>
+        <div className="flex items-center gap-2">
+          {extracting && (
+            <button
+              type="button"
+              onClick={() => {
+                cancelExtractionRef.current = true;
+              }}
+              className="px-3.5 py-2.5 rounded-lg border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 text-xs font-bold cursor-pointer"
+            >
+              Parar e manter extraídas
+            </button>
           )}
-        </button>
+          <button
+            type="button"
+            disabled={extracting || publishing}
+            onClick={() => void handleExtract()}
+            className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-[#0B1B3A] hover:bg-[#132952] text-white text-xs font-bold transition-colors cursor-pointer disabled:opacity-50"
+          >
+            {extracting ? (
+              <>
+                <Loader2 className="w-4 h-4 animate-spin text-[#F5C443]" />
+                {extractStatus || 'Extraindo questões...'}
+              </>
+            ) : engineMode === 'local' ? (
+              <>
+                <Cpu className="w-4 h-4 text-[#F5C443]" />
+                Extrair Questões (Sem API)
+              </>
+            ) : (
+              <>
+                <Sparkles className="w-4 h-4 text-[#F5C443]" />
+                Extrair em Lotes com IA
+              </>
+            )}
+          </button>
+        </div>
       </div>
 
       {/* Step 2: Review & Publish Extracted Questions */}
@@ -999,16 +1299,33 @@ export const PdfQuestionImporter: React.FC<PdfQuestionImporterProps> = ({
                   checked={createMock}
                   onChange={(e) => setCreateMock(e.target.checked)}
                 />
-                Criar Simulado automático com estas questões
+                Criar Simulados automaticamente com estas questões
               </label>
               {createMock && (
                 <div className="space-y-2">
+                  {distributeQuestionsIntoAuto80Mocks && (
+                    <label className="flex items-start gap-2 rounded-lg border border-emerald-200 bg-emerald-50/70 p-2 text-[11px] text-emerald-950 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={auto80Mode}
+                        onChange={(e) => {
+                          setAuto80Mode(e.target.checked);
+                          if (e.target.checked) setMockDuration(300);
+                        }}
+                        className="mt-0.5"
+                      />
+                      <span>
+                        <strong>Modo Automático 80 questões (5h):</strong> completa qualquer simulado pendente até 80q,
+                        publica simulados cheios de 80q e reserva as sobras para o próximo simulado.
+                      </span>
+                    </label>
+                  )}
                   <div className="grid grid-cols-3 gap-2">
                     <input
                       type="text"
                       value={mockTitle}
                       onChange={(e) => setMockTitle(e.target.value)}
-                      placeholder="Título do simulado"
+                      placeholder="Título base do simulado"
                       className="col-span-2 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs"
                     />
                     <input
@@ -1018,7 +1335,7 @@ export const PdfQuestionImporter: React.FC<PdfQuestionImporterProps> = ({
                       value={mockDuration}
                       onChange={(e) => setMockDuration(Number(e.target.value))}
                       placeholder="Min"
-                      title="Duração em minutos (ex.: 300 = 5h)"
+                      title="Duração em minutos (ex.: 300 = 5h oficial OAB)"
                       className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs tabular-nums"
                     />
                   </div>

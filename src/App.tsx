@@ -12,6 +12,7 @@ import {
   FileWarning,
   Heart,
   Home,
+  Lightbulb,
   LogOut,
   Menu,
   Newspaper,
@@ -40,6 +41,7 @@ import { EthicsHighlightView } from './components/student/EthicsHighlightView';
 import { LegalUpdatesView } from './components/student/LegalUpdatesView';
 import { OabCalendarView } from './components/student/OabCalendarView';
 import { ProfessorOabView } from './components/student/ProfessorOabView';
+import { LupaTipsView } from './components/student/LupaTipsView';
 import { ProfileView, SubscriptionView } from './components/student/SubscriptionAndProfileView';
 import { AdminPanel } from './components/admin/AdminPanel';
 import { trackVisitEvent } from './utils/visitorTracker';
@@ -58,6 +60,7 @@ const PRIMARY_NAV: NavItem[] = [
   { id: 'questoes', label: 'Questões', icon: BookOpen },
   { id: 'simulados', label: 'Simulados', icon: ClipboardList },
   { id: 'provas', label: 'Provas Comentadas', icon: FileText },
+  { id: 'dicas', label: 'Dicas · Método LUPA', icon: Lightbulb, tag: 'LUPA', accentGold: true },
   { id: 'plano', label: 'Plano de Estudos', icon: Target },
   { id: 'erros', label: 'Caderno de Erros', icon: FileWarning },
   { id: 'favoritos', label: 'Favoritos', icon: Heart },
@@ -78,6 +81,7 @@ const TAB_TITLES: Record<StudentTab, string> = {
   questoes: 'Banco de Questões',
   simulados: 'Simulados OAB',
   provas: 'Provas Anteriores Comentadas',
+  dicas: 'Dicas de Prova · Método LUPA',
   plano: 'Plano de Estudos Inteligente',
   desempenho: 'Meu Desempenho',
   erros: 'Caderno de Erros',
@@ -112,6 +116,7 @@ const WorkspaceShell: React.FC = () => {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [pendingUpgradeAfterLogin, setPendingUpgradeAfterLogin] = useState(false);
   const [questionDisciplineFilter, setQuestionDisciplineFilter] = useState<string>('Todas');
+  const [startQuestionsWithLupa, setStartQuestionsWithLupa] = useState(false);
   const [professorPrompt, setProfessorPrompt] = useState<string | undefined>(undefined);
   const [globalSearch, setGlobalSearch] = useState('');
   const [showNotifPopover, setShowNotifPopover] = useState(false);
@@ -576,8 +581,9 @@ const WorkspaceShell: React.FC = () => {
               )}
               {activeTab === 'questoes' && (
                 <QuestionBankView
-                  key={questionDisciplineFilter}
+                  key={`${questionDisciplineFilter}_${startQuestionsWithLupa ? 'lupa' : 'std'}`}
                   initialDiscipline={questionDisciplineFilter}
+                  initialLupaEnabled={startQuestionsWithLupa}
                   onAskProfessor={handleAskProfessor}
                   onOpenUpgrade={() => handleNavigate('assinatura')}
                 />
@@ -587,6 +593,15 @@ const WorkspaceShell: React.FC = () => {
               )}
               {activeTab === 'provas' && (
                 <CommentedExamsView onOpenUpgrade={() => handleNavigate('assinatura')} />
+              )}
+              {activeTab === 'dicas' && (
+                <LupaTipsView
+                  onGoToQuestionBank={() => {
+                    setQuestionDisciplineFilter('Todas');
+                    setStartQuestionsWithLupa(true);
+                    handleNavigate('questoes');
+                  }}
+                />
               )}
               {activeTab === 'plano' && (
                 <StudyPlanView onOpenUpgrade={() => handleNavigate('assinatura')} />

@@ -273,6 +273,7 @@ export type StudentTab =
   | 'questoes'
   | 'simulados'
   | 'provas'
+  | 'dicas'
   | 'plano'
   | 'desempenho'
   | 'erros'

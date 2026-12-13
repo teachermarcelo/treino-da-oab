@@ -15,15 +15,19 @@ import {
 import { useOabData } from '../../context/OabDataContext';
 import { OAB_DISCIPLINES } from '../../data/oabSeedData';
 import type { Question } from '../../types/oab';
+import { analyzeQuestionWithLupa } from '../../utils/lupaAnalyzer';
+import { LupaHighlightedText } from './LupaTipsView';
 
 interface QuestionBankViewProps {
   initialDiscipline?: string;
+  initialLupaEnabled?: boolean;
   onAskProfessor: (questionContext: string) => void;
   onOpenUpgrade: () => void;
 }
 
 export const QuestionBankView: React.FC<QuestionBankViewProps> = ({
   initialDiscipline = 'Todas',
+  initialLupaEnabled = false,
   onAskProfessor,
   onOpenUpgrade,
 }) => {
@@ -49,6 +53,7 @@ export const QuestionBankView: React.FC<QuestionBankViewProps> = ({
   const [retryingMap, setRetryingMap] = useState<Record<string, boolean>>({});
   const [savingId, setSavingId] = useState<string | null>(null);
   const [visibleCount, setVisibleCount] = useState(30);
+  const [lupaMode, setLupaMode] = useState(initialLupaEnabled);
 
   const answersByQuestion = useMemo(() => {
     const m = new Map<string, (typeof answers)[0]>();
@@ -210,6 +215,20 @@ export const QuestionBankView: React.FC<QuestionBankViewProps> = ({
                 ? 'Sair da revisão (ver todas)'
                 : `Rever realizadas (${completedInBankCount})`}
             </button>
+
+            <button
+              type="button"
+              onClick={() => setLupaMode((v) => !v)}
+              className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-bold border transition-colors cursor-pointer ${
+                lupaMode
+                  ? 'bg-[#EAB308] border-[#CA8A04] text-[#0B1B3A] shadow-xs'
+                  : 'bg-white border-amber-300 text-[#0B1B3A] hover:bg-amber-50'
+              }`}
+              title="Ativa o Método LUPA: destaca comando (L), armadilhas (U), ruído para anular (P) e palavras prioritárias (A)"
+            >
+              <Search className="w-3.5 h-3.5" />
+              {lupaMode ? 'Modo LUPA Ativo' : 'Ativar Modo LUPA'}
+            </button>
           </div>
 
           <div className="flex flex-wrap items-center gap-3 text-xs text-slate-500">
@@ -239,6 +258,28 @@ export const QuestionBankView: React.FC<QuestionBankViewProps> = ({
             )}
           </div>
         </div>
+
+        {lupaMode && (
+          <div className="rounded-lg bg-[#FFFDF5] border border-[#EAB308]/50 px-3.5 py-2.5 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[11px] text-slate-700">
+            <span className="font-bold text-[#0B1B3A]">Legenda Método LUPA:</span>
+            <span className="inline-flex items-center gap-1">
+              <span className="px-1.5 py-0.5 rounded bg-blue-100 text-blue-950 font-semibold border-b border-blue-500">L</span>
+              Comando
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <span className="px-1.5 py-0.5 rounded bg-red-100 text-red-900 font-bold underline decoration-red-600">U</span>
+              Armadilhas
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-400 line-through">P</span>
+              Ruído (anular)
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-950 font-semibold">A</span>
+              Palavras prioritárias
+            </span>
+          </div>
+        )}
       </div>
 
       {/* Question Cards */}
@@ -359,7 +400,34 @@ export const QuestionBankView: React.FC<QuestionBankViewProps> = ({
                   </div>
                 ) : (
                   <>
-                    <p className="text-[15px] text-slate-800 leading-relaxed">{q.statement}</p>
+                    {lupaMode && (() => {
+                      const lupaInfo = analyzeQuestionWithLupa(
+                        q.statement,
+                        q.alternatives.map((a) => a.text),
+                      );
+                      return (
+                        <div className="rounded-lg bg-slate-50 border border-slate-200 px-3.5 py-2 text-[11px] flex flex-wrap items-center gap-x-4 gap-y-1 text-slate-700">
+                          <span>
+                            <strong className="text-blue-900">L · Comando:</strong>{' '}
+                            {lupaInfo.commandType === 'incorreta' ? (
+                              <span className="font-bold text-red-700">Atenção — pede a INCORRETA / EXCEÇÃO</span>
+                            ) : (
+                              <span>{lupaInfo.commandSentence || 'Leia a frase final primeiro'}</span>
+                            )}
+                          </span>
+                          {lupaInfo.trapsFound.length > 0 && (
+                            <span>
+                              <strong className="text-red-800">U · Armadilhas ({lupaInfo.trapsFound.length}):</strong>{' '}
+                              {lupaInfo.trapsFound.slice(0, 5).join(', ')}
+                            </span>
+                          )}
+                        </div>
+                      );
+                    })()}
+
+                    <p className="text-[15px] text-slate-800 leading-relaxed">
+                      {lupaMode ? <LupaHighlightedText text={q.statement} /> : q.statement}
+                    </p>
 
                     <div className="space-y-2.5">
                       {q.alternatives.map((alt) => {
@@ -398,7 +466,16 @@ export const QuestionBankView: React.FC<QuestionBankViewProps> = ({
                             >
                               {alt.letter}
                             </span>
-                            <span className="text-sm leading-relaxed">{alt.text}</span>
+                            <span className="text-sm leading-relaxed">
+                              {lupaMode ? (
+                                <LupaHighlightedText
+                                  text={alt.text}
+                                  options={{ showCommand: false, showNoise: false, showTraps: true, showPriority: true }}
+                                />
+                              ) : (
+                                alt.text
+                              )}
+                            </span>
                           </button>
                         );
                       })}

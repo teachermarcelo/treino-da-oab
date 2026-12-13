@@ -4,7 +4,9 @@ import {
   Clock,
   Flag,
   Lock,
+  Pause,
   Play,
+  Save,
   SlidersHorizontal,
   Trophy,
   XCircle,
@@ -24,6 +26,45 @@ import type { MockExam, Question } from '../../types/oab';
 
 interface MockExamsViewProps {
   onOpenUpgrade: () => void;
+}
+
+const PAUSED_MOCK_STORAGE_KEY = 'oab_paused_mock_session_v1';
+
+interface SavedMockSession {
+  id: string;
+  title: string;
+  mode: string;
+  itemIds: string[];
+  totalSeconds: number;
+  secondsLeft: number;
+  currentIdx: number;
+  pickedAnswers: Record<string, 'A' | 'B' | 'C' | 'D'>;
+  flaggedIds: Record<string, boolean>;
+  savedAt: string;
+}
+
+function readSavedMockSession(): SavedMockSession | null {
+  try {
+    const raw = window.localStorage.getItem(PAUSED_MOCK_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as SavedMockSession;
+    if (!parsed || !parsed.id || !Array.isArray(parsed.itemIds) || parsed.itemIds.length === 0) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function writeSavedMockSession(session: SavedMockSession | null): void {
+  try {
+    if (!session) {
+      window.localStorage.removeItem(PAUSED_MOCK_STORAGE_KEY);
+    } else {
+      window.localStorage.setItem(PAUSED_MOCK_STORAGE_KEY, JSON.stringify(session));
+    }
+  } catch {
+    // Ignore storage quota errors
+  }
 }
 
 function formatTimer(seconds: number): string {
@@ -70,6 +111,8 @@ export const MockExamsView: React.FC<MockExamsViewProps> = ({ onOpenUpgrade }) =
   const [pickedAnswers, setPickedAnswers] = useState<Record<string, 'A' | 'B' | 'C' | 'D'>>({});
   const [flaggedIds, setFlaggedIds] = useState<Record<string, boolean>>({});
   const [secondsLeft, setSecondsLeft] = useState(0);
+  const [isPaused, setIsPaused] = useState(false);
+  const [savedSession, setSavedSession] = useState<SavedMockSession | null>(() => readSavedMockSession());
   const [finishingMock, setFinishingMock] = useState(false);
   const [finishedReport, setFinishedReport] = useState<{
     title: string;
@@ -83,9 +126,9 @@ export const MockExamsView: React.FC<MockExamsViewProps> = ({ onOpenUpgrade }) =
     byDiscipline: Record<string, { total: number; correct: number }>;
   } | null>(null);
 
-  // Countdown timer
+  // Countdown timer (freezes completely while isPaused is true)
   useEffect(() => {
-    if (!activeMock) return;
+    if (!activeMock || isPaused) return;
     if (secondsLeft <= 0) {
       handleFinishMock();
       return;
@@ -95,7 +138,26 @@ export const MockExamsView: React.FC<MockExamsViewProps> = ({ onOpenUpgrade }) =
     }, 1000);
     return () => window.clearInterval(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeMock, secondsLeft]);
+  }, [activeMock, isPaused, secondsLeft]);
+
+  // Persist active exam snapshot automatically so student can pause, leave, and resume later without losing time or answers
+  useEffect(() => {
+    if (!activeMock || secondsLeft <= 0) return;
+    const snapshot: SavedMockSession = {
+      id: activeMock.id,
+      title: activeMock.title,
+      mode: activeMock.mode,
+      itemIds: activeMock.items.map((item) => item.id),
+      totalSeconds: activeMock.totalSeconds,
+      secondsLeft,
+      currentIdx,
+      pickedAnswers,
+      flaggedIds,
+      savedAt: new Date().toISOString(),
+    };
+    writeSavedMockSession(snapshot);
+    setSavedSession(snapshot);
+  }, [activeMock, currentIdx, pickedAnswers, flaggedIds, isPaused, secondsLeft]);
 
   const startPrebuiltMock = (mock: MockExam) => {
     if (!mock.isFree && !isPremiumActive) {
@@ -111,6 +173,7 @@ export const MockExamsView: React.FC<MockExamsViewProps> = ({ onOpenUpgrade }) =
     setPickedAnswers({});
     setFlaggedIds({});
     setCurrentIdx(0);
+    setIsPaused(false);
     setSecondsLeft(mock.durationMinutes * 60);
     setActiveMock({
       id: mock.id,
@@ -138,6 +201,7 @@ export const MockExamsView: React.FC<MockExamsViewProps> = ({ onOpenUpgrade }) =
     setPickedAnswers({});
     setFlaggedIds({});
     setCurrentIdx(0);
+    setIsPaused(false);
     setSecondsLeft(customMinutes * 60);
     setActiveMock({
       id: `custom_${Date.now()}`,
@@ -146,6 +210,51 @@ export const MockExamsView: React.FC<MockExamsViewProps> = ({ onOpenUpgrade }) =
       items: selected,
       totalSeconds: customMinutes * 60,
     });
+  };
+
+  const handleResumeSavedSession = () => {
+    if (!savedSession) return;
+    const resolved = savedSession.itemIds
+      .map((id) => questionMap.get(id))
+      .filter((q): q is Question => Boolean(q));
+    if (resolved.length === 0) {
+      writeSavedMockSession(null);
+      setSavedSession(null);
+      return;
+    }
+    setFinishedReport(null);
+    setPickedAnswers(savedSession.pickedAnswers || {});
+    setFlaggedIds(savedSession.flaggedIds || {});
+    setCurrentIdx(Math.min(savedSession.currentIdx || 0, resolved.length - 1));
+    setSecondsLeft(Math.max(10, savedSession.secondsLeft));
+    setIsPaused(false);
+    setActiveMock({
+      id: savedSession.id,
+      title: savedSession.title,
+      mode: savedSession.mode,
+      items: resolved,
+      totalSeconds: savedSession.totalSeconds,
+    });
+  };
+
+  const handleSaveAndExitMock = () => {
+    if (!activeMock) return;
+    const snapshot: SavedMockSession = {
+      id: activeMock.id,
+      title: activeMock.title,
+      mode: activeMock.mode,
+      itemIds: activeMock.items.map((item) => item.id),
+      totalSeconds: activeMock.totalSeconds,
+      secondsLeft,
+      currentIdx,
+      pickedAnswers,
+      flaggedIds,
+      savedAt: new Date().toISOString(),
+    };
+    writeSavedMockSession(snapshot);
+    setSavedSession(snapshot);
+    setIsPaused(false);
+    setActiveMock(null);
   };
 
   const handleFinishMock = async () => {
@@ -203,6 +312,9 @@ export const MockExamsView: React.FC<MockExamsViewProps> = ({ onOpenUpgrade }) =
         elapsedSeconds,
         byDiscipline,
       });
+      writeSavedMockSession(null);
+      setSavedSession(null);
+      setIsPaused(false);
       setActiveMock(null);
     } finally {
       setFinishingMock(false);
@@ -227,22 +339,60 @@ export const MockExamsView: React.FC<MockExamsViewProps> = ({ onOpenUpgrade }) =
 
     return (
       <div className="space-y-6">
-        <div className="bg-[#0B1B3A] text-white rounded-xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div className="bg-[#0B1B3A] text-white rounded-xl p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
           <div>
-            <p className="text-xs text-[#EAB308]">Simulado em andamento · Salvamento automático</p>
+            <p className="text-xs text-[#EAB308]">
+              {isPaused
+                ? 'Prova pausada · Cronômetro congelado (retome quando estiver pronto)'
+                : 'Simulado em andamento · Tempo real de prova com salvamento automático'}
+            </p>
             <h2 className="font-editorial text-xl font-semibold text-white">{activeMock.title}</h2>
           </div>
-          <div className="flex items-center gap-4">
+          <div className="flex flex-wrap items-center gap-2.5">
             <div
               className={`px-4 py-2 rounded-lg border font-mono text-lg font-semibold tabular-nums flex items-center gap-2 ${
-                lowTimeWarning
+                isPaused
+                  ? 'bg-amber-500/20 border-amber-300 text-amber-200'
+                  : lowTimeWarning
                   ? 'bg-red-600/20 border-red-400 text-red-200'
                   : 'bg-white/10 border-white/15 text-[#EAB308]'
               }`}
             >
               <Clock className="w-4 h-4" />
               {formatTimer(secondsLeft)}
+              {isPaused && <span className="text-[10px] font-sans uppercase tracking-wider bg-amber-400 text-[#0B1B3A] px-1.5 py-0.5 rounded font-bold">Pausado</span>}
             </div>
+            <button
+              type="button"
+              disabled={finishingMock}
+              onClick={() => setIsPaused((p) => !p)}
+              className={`px-3.5 py-2.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60 ${
+                isPaused
+                  ? 'bg-emerald-500 hover:bg-emerald-400 text-[#0B1B3A]'
+                  : 'bg-white/15 hover:bg-white/25 text-white border border-white/20'
+              }`}
+            >
+              {isPaused ? (
+                <>
+                  <Play className="w-3.5 h-3.5" />
+                  Retomar tempo
+                </>
+              ) : (
+                <>
+                  <Pause className="w-3.5 h-3.5" />
+                  Pausar tempo
+                </>
+              )}
+            </button>
+            <button
+              type="button"
+              disabled={finishingMock}
+              onClick={handleSaveAndExitMock}
+              className="px-3.5 py-2.5 rounded-lg bg-white/10 hover:bg-white/20 border border-white/20 text-white text-xs font-semibold transition-colors whitespace-nowrap inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+            >
+              <Save className="w-3.5 h-3.5" />
+              Salvar e sair
+            </button>
             <button
               type="button"
               disabled={finishingMock}
@@ -254,12 +404,65 @@ export const MockExamsView: React.FC<MockExamsViewProps> = ({ onOpenUpgrade }) =
           </div>
         </div>
 
-        {lowTimeWarning && (
+        {lowTimeWarning && !isPaused && (
           <div className="bg-red-50 border border-red-200 text-red-900 rounded-lg px-4 py-3 text-xs font-medium">
             Atenção: restam menos de 5 minutos para o encerramento automático do simulado. Revise as questões marcadas.
           </div>
         )}
 
+        {isPaused ? (
+          <div className="bg-white border-2 border-[#EAB308]/60 rounded-2xl p-8 sm:p-10 text-center max-w-2xl mx-auto space-y-5 shadow-sm">
+            <div className="w-14 h-14 rounded-2xl bg-[#0B1B3A] text-[#EAB308] flex items-center justify-center mx-auto">
+              <Pause className="w-7 h-7" />
+            </div>
+            <div className="space-y-2">
+              <h3 className="font-editorial text-2xl font-semibold text-[#0B1B3A]">
+                Prova Pausada — Cronômetro Congelado
+              </h3>
+              <p className="text-sm text-slate-600 max-w-md mx-auto">
+                O caderno de questões fica oculto durante a pausa para simular fielmente as condições reais da 1ª Fase da OAB. Seu tempo e suas respostas estão salvos com segurança.
+              </p>
+            </div>
+            <div className="grid grid-cols-3 gap-3 max-w-lg mx-auto text-left">
+              <div className="rounded-xl bg-slate-50 border border-slate-200 p-3.5">
+                <p className="text-[11px] text-slate-500">Tempo restante</p>
+                <p className="font-mono text-lg font-bold text-[#0B1B3A] tabular-nums mt-0.5">
+                  {formatTimer(secondsLeft)}
+                </p>
+              </div>
+              <div className="rounded-xl bg-slate-50 border border-slate-200 p-3.5">
+                <p className="text-[11px] text-slate-500">Tempo decorrido</p>
+                <p className="font-mono text-lg font-bold text-slate-700 tabular-nums mt-0.5">
+                  {formatTimer(Math.max(0, activeMock.totalSeconds - secondsLeft))}
+                </p>
+              </div>
+              <div className="rounded-xl bg-slate-50 border border-slate-200 p-3.5">
+                <p className="text-[11px] text-slate-500">Progresso</p>
+                <p className="font-mono text-lg font-bold text-emerald-700 tabular-nums mt-0.5">
+                  {answeredCount}/{activeMock.items.length}
+                </p>
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
+              <button
+                type="button"
+                onClick={() => setIsPaused(false)}
+                className="px-6 py-3 rounded-lg bg-[#0B1B3A] hover:bg-[#132952] text-white text-xs font-bold inline-flex items-center gap-2 cursor-pointer"
+              >
+                <Play className="w-4 h-4 text-[#EAB308]" />
+                Retomar Prova e Cronômetro
+              </button>
+              <button
+                type="button"
+                onClick={handleSaveAndExitMock}
+                className="px-5 py-3 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-[#0B1B3A] text-xs font-semibold inline-flex items-center gap-2 cursor-pointer"
+              >
+                <Save className="w-4 h-4" />
+                Salvar e voltar depois
+              </button>
+            </div>
+          </div>
+        ) : (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
           <div className="lg:col-span-8 bg-white border border-slate-200 rounded-xl p-6 space-y-5">
             <div className="flex items-center justify-between gap-3 border-b border-slate-100 pb-3">
@@ -372,6 +575,7 @@ export const MockExamsView: React.FC<MockExamsViewProps> = ({ onOpenUpgrade }) =
             </div>
           </div>
         </div>
+        )}
       </div>
     );
   }
@@ -532,9 +736,45 @@ export const MockExamsView: React.FC<MockExamsViewProps> = ({ onOpenUpgrade }) =
         </div>
       </div>
 
+      {savedSession && (
+        <div className="rounded-xl border-2 border-[#EAB308]/70 bg-[#FFFDF5] p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="space-y-1">
+            <p className="text-xs font-bold text-[#B8860B] uppercase tracking-wider flex items-center gap-1.5">
+              <Pause className="w-3.5 h-3.5" />
+              Simulado pausado salvo no seu navegador
+            </p>
+            <h3 className="text-base font-bold text-[#0B1B3A]">{savedSession.title}</h3>
+            <p className="text-xs text-slate-600 font-mono tabular-nums">
+              {Object.keys(savedSession.pickedAnswers || {}).length}/{savedSession.itemIds.length} respondidas · Tempo restante:{' '}
+              <strong className="text-[#0B1B3A]">{formatTimer(savedSession.secondsLeft)}</strong>
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={handleResumeSavedSession}
+              className="px-4 py-2.5 rounded-lg bg-[#0B1B3A] hover:bg-[#132952] text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <Play className="w-3.5 h-3.5 text-[#EAB308]" />
+              Retomar de onde parei
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                writeSavedMockSession(null);
+                setSavedSession(null);
+              }}
+              className="px-3.5 py-2.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-600 cursor-pointer"
+            >
+              Descartar
+            </button>
+          </div>
+        </div>
+      )}
+
       {subTab === 'prontos' && (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-          {mockExams.map((mock) => {
+          {mockExams.filter((m) => m.published !== false).map((mock) => {
             const locked = !mock.isFree && !isPremiumActive;
             const resolvedCount = mock.questionIds.filter((id) => questionMap.has(id)).length;
             const displayCount = locked ? mock.questionIds.length : resolvedCount;
@@ -621,6 +861,41 @@ export const MockExamsView: React.FC<MockExamsViewProps> = ({ onOpenUpgrade }) =
             )}
           </div>
 
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-xs font-semibold text-slate-600">Atalhos de prova:</span>
+            <button
+              type="button"
+              onClick={() => {
+                setCustomCount(Math.min(80, Math.max(10, questions.length)));
+                setCustomMinutes(300);
+                setCustomDisciplines([]);
+              }}
+              className="px-3 py-1.5 rounded-lg border border-[#0B1B3A]/20 bg-[#0B1B3A]/5 hover:bg-[#0B1B3A]/10 text-xs font-semibold text-[#0B1B3A] cursor-pointer"
+            >
+              Prova Real OAB (80q · 5h)
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setCustomCount(Math.min(40, Math.max(10, questions.length)));
+                setCustomMinutes(150);
+              }}
+              className="px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-medium text-slate-700 cursor-pointer"
+            >
+              Meio Simulado (40q · 2h30)
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setCustomCount(Math.min(20, Math.max(5, questions.length)));
+                setCustomMinutes(60);
+              }}
+              className="px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-medium text-slate-700 cursor-pointer"
+            >
+              Treino Rápido (20q · 1h)
+            </button>
+          </div>
+
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
             <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1.5">
@@ -629,7 +904,7 @@ export const MockExamsView: React.FC<MockExamsViewProps> = ({ onOpenUpgrade }) =
               <input
                 type="range"
                 min={5}
-                max={Math.max(10, questions.length)}
+                max={Math.min(80, Math.max(10, questions.length))}
                 value={customCount}
                 onChange={(e) => setCustomCount(Number(e.target.value))}
                 className="w-full accent-[#0B1B3A]"

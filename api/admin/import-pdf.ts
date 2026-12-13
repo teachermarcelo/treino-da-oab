@@ -1,5 +1,5 @@
 import { Buffer } from 'node:buffer';
-import { GoogleGenAI, Type } from '@google/genai';
+import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import { initializeApp, getApps, getApp } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
 
@@ -113,14 +113,16 @@ export default async function handler(req: ApiReq, res: ApiRes) {
 
   const pdfBase64 = typeof body.pdfBase64 === 'string' ? body.pdfBase64 : '';
   const rawText = typeof body.rawText === 'string' ? body.rawText : '';
-  const safeMax = Math.max(1, Math.min(40, Number(body.maxQuestions) || 20));
+  const gabaritoText = typeof body.gabaritoText === 'string' ? body.gabaritoText.trim().slice(0, 12_000) : '';
+  const requestedMax = Number(body.maxQuestions);
+  const safeMax = Math.max(1, Math.min(80, requestedMax > 0 ? requestedMax : 60));
   const safeYear = Math.max(2000, Math.min(2035, Number(body.year) || 2025));
   const safeEdition = typeof body.examEdition === 'string' ? body.examEdition.trim().slice(0, 60) : '';
   const safeFileName = typeof body.fileName === 'string' ? body.fileName.trim().slice(0, 160) : 'prova-oab.pdf';
   const wantComments = body.generateComments !== false;
 
   const cleanBase64 = pdfBase64.replace(/^data:application\/pdf;base64,/i, '').replace(/\s+/g, '');
-  const cleanText = rawText.trim().slice(0, 150_000);
+  const cleanText = rawText.trim().slice(0, 250_000);
 
   if (!cleanBase64 && cleanText.length < 30) {
     res.status(400).json({ error: 'Envie um arquivo PDF válido ou cole o texto das questões (mínimo 30 caracteres).' });
@@ -133,7 +135,7 @@ export default async function handler(req: ApiReq, res: ApiRes) {
     const approxBytes = Math.floor((cleanBase64.length * 3) / 4);
     if (approxBytes > 3.5 * 1024 * 1024) {
       res.status(413).json({
-        error: 'PDF acima de 3,5 MB na Vercel. Divida o PDF em partes menores ou use a aba "Colar texto do PDF".',
+        error: 'PDF escaneado acima de 3,5 MB na Vercel. Divida o PDF em partes menores ou use um PDF com texto selecionável.',
       });
       return;
     }
@@ -145,17 +147,17 @@ export default async function handler(req: ApiReq, res: ApiRes) {
     parts.push({ inlineData: { mimeType: 'application/pdf', data: cleanBase64 } });
   }
 
-  const extractionPrompt = `Analise o conteúdo ${cleanBase64 ? `do arquivo PDF "${safeFileName}"` : 'do texto jurídico abaixo'} e extraia até ${safeMax} questões objetivas de múltipla escolha (padrão OAB/FGV, 4 alternativas A, B, C e D).
+  const extractionPrompt = `Analise TODO o conteúdo ${cleanBase64 ? `do arquivo PDF "${safeFileName}"` : 'do texto jurídico abaixo'} e extraia TODAS as questões objetivas de múltipla escolha encontradas (até ${safeMax} neste lote, padrão OAB/FGV, 4 alternativas A, B, C e D), sem pular nenhuma questão válida.
 
 INSTRUÇÕES OBRIGATÓRIAS:
-1. Preserve o enunciado e as 4 alternativas (A, B, C, D) fielmente ao material original.
+1. Preserve o enunciado e as 4 alternativas (A, B, C, D) fielmente ao material original (se houver alternativa E em material misto, ignore apenas a E).
 2. Classifique cada questão EXATAMENTE em uma das 20 disciplinas oficiais da OAB:
    ${OAB_STANDARD_DISCIPLINES.join(', ')}.
-3. Identifique o gabarito correto (A, B, C ou D): use o gabarito presente no documento se existir; caso contrário, resolva juridicamente com base na legislação vigente.
-4. ${wantComments ? 'Gere explicação jurídica detalhada da resposta correta, análise das incorretas, fundamentação legal, artigo de lei principal e dica de memorização.' : 'Preencha explicação concisa, fundamentação legal e artigo aplicável.'}
+3. Identifique o gabarito correto (A, B, C ou D): priorize o gabarito fornecido/presente no documento; caso contrário, resolva juridicamente com base na legislação vigente.
+4. ${wantComments ? 'Gere explicação jurídica objetiva e clara da resposta correta, análise breve das incorretas, fundamentação legal, artigo de lei principal e dica de memorização.' : 'Preencha explicação concisa, fundamentação legal e artigo aplicável.'}
 5. NUNCA invente números de artigos ou súmulas inexistentes.
 6. Metadados sugeridos: Edição="${safeEdition || 'identificar no material'}", Ano=${safeYear}.
-${cleanText ? `\n--- TEXTO DAS QUESTÕES ---\n${cleanText}` : ''}`;
+${gabaritoText ? `\n--- GABARITO DE REFERÊNCIA ---\n${gabaritoText}\n` : ''}${cleanText ? `\n--- TEXTO DAS QUESTÕES ---\n${cleanText}` : ''}`;
 
   parts.push({ text: extractionPrompt });
 
@@ -169,8 +171,9 @@ ${cleanText ? `\n--- TEXTO DAS QUESTÕES ---\n${cleanText}` : ''}`;
       model: 'gemini-4-hydrogen',
       contents: [{ role: 'user', parts }],
       config: {
+        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
         systemInstruction:
-          'Você é um editor jurídico sênior especialista em Exame de Ordem da OAB (banca FGV). Extraia questões de provas e PDFs jurídicos brasileiros em JSON estrito e didático, em português do Brasil.',
+          'Você é um editor jurídico sênior especialista em Exame de Ordem da OAB (banca FGV). Extraia TODAS as questões de provas e PDFs jurídicos brasileiros em JSON estrito e didático, em português do Brasil, sem omitir questões.',
         responseMimeType: 'application/json',
         responseSchema: {
           type: Type.OBJECT,

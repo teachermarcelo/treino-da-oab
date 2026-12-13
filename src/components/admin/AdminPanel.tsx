@@ -217,6 +217,7 @@ const AdminPanelInner: React.FC<AdminPanelInnerProps> = ({
     deleteQuestion,
     deleteQuestionsBatch,
     saveMockExam,
+    distributeQuestionsIntoAuto80Mocks,
     deleteMockExam,
     saveCommentedExam,
     deleteCommentedExam,
@@ -460,9 +461,22 @@ const AdminPanelInner: React.FC<AdminPanelInnerProps> = ({
     }
     setBusy(true);
     try {
+      const isNew = !qForm.id;
       const id = qForm.id || slugId('q');
       await saveQuestion({ ...qForm, id });
-      showToast('ok', `Questão ${qForm.id ? 'atualizada' : 'cadastrada'} com sucesso.`);
+      let mockSummary = '';
+      if (isNew && qForm.published) {
+        const dist = await distributeQuestionsIntoAuto80Mocks([id], {
+          baseTitle: 'Simulado Oficial OAB',
+          category: 'official',
+          examEdition: qForm.examNumber || 'Exame OAB',
+          year: qForm.year || new Date().getFullYear(),
+          isFree: Boolean(qForm.isFree),
+          durationMinutes: 300,
+        });
+        mockSummary = ` · ${dist.summaryMessage}`;
+      }
+      showToast('ok', `Questão ${isNew ? 'cadastrada' : 'atualizada'} com sucesso${mockSummary}.`);
       setQForm(EMPTY_QUESTION);
       setShowQForm(false);
     } catch {
@@ -529,11 +543,22 @@ const AdminPanelInner: React.FC<AdminPanelInnerProps> = ({
       }
 
       await saveQuestionsBatch(toSave);
+      const dist = await distributeQuestionsIntoAuto80Mocks(
+        toSave.map((item) => item.id),
+        {
+          baseTitle: 'Simulado Oficial OAB',
+          category: 'official',
+          examEdition: toSave[0]?.examNumber || 'Exame OAB',
+          year: toSave[0]?.year || new Date().getFullYear(),
+          isFree: false,
+          durationMinutes: 300,
+        },
+      );
       showToast(
         'ok',
-        `${toSave.length} questão(ões) importada(s) com sucesso${
-          skippedDuplicates > 0 ? ` (${skippedDuplicates} repetida(s) ignorada(s) automaticamente)` : ''
-        }.`,
+        `${toSave.length} questão(ões) importada(s)${
+          skippedDuplicates > 0 ? ` (${skippedDuplicates} repetida(s) ignorada(s))` : ''
+        } · ${dist.summaryMessage}.`,
       );
       setBulkJson('');
       setShowBulkImport(false);
@@ -1047,6 +1072,7 @@ const AdminPanelInner: React.FC<AdminPanelInnerProps> = ({
                 existingQuestions={questions}
                 saveQuestionsBatch={saveQuestionsBatch}
                 saveMockExam={saveMockExam}
+                distributeQuestionsIntoAuto80Mocks={distributeQuestionsIntoAuto80Mocks}
                 saveCommentedExam={saveCommentedExam}
               />
             )}
@@ -1477,6 +1503,33 @@ const AdminPanelInner: React.FC<AdminPanelInnerProps> = ({
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
+                disabled={busy || questions.length === 0}
+                onClick={async () => {
+                  setBusy(true);
+                  try {
+                    const publishedIds = questions.filter((q) => q.published).map((q) => q.id);
+                    const dist = await distributeQuestionsIntoAuto80Mocks(publishedIds, {
+                      baseTitle: 'Simulado Oficial OAB',
+                      category: 'official',
+                      examEdition: 'Exame OAB',
+                      year: new Date().getFullYear(),
+                      isFree: false,
+                      durationMinutes: 300,
+                    });
+                    showToast('ok', dist.summaryMessage);
+                  } catch {
+                    showToast('err', 'Erro ao organizar questões em simulados de 80 questões.');
+                  } finally {
+                    setBusy(false);
+                  }
+                }}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-emerald-300 bg-emerald-50 text-xs font-bold text-emerald-900 hover:bg-emerald-100 cursor-pointer disabled:opacity-50"
+              >
+                <Sparkles className="w-3.5 h-3.5" />
+                Auto-Montar Simulados de 80q
+              </button>
+              <button
+                type="button"
                 onClick={() => {
                   setShowMockPdfImport((v) => !v);
                   setShowMForm(false);
@@ -1509,6 +1562,7 @@ const AdminPanelInner: React.FC<AdminPanelInnerProps> = ({
               existingQuestions={questions}
               saveQuestionsBatch={saveQuestionsBatch}
               saveMockExam={saveMockExam}
+              distributeQuestionsIntoAuto80Mocks={distributeQuestionsIntoAuto80Mocks}
               saveCommentedExam={saveCommentedExam}
             />
           )}
@@ -1645,14 +1699,28 @@ const AdminPanelInner: React.FC<AdminPanelInnerProps> = ({
           <div className="divide-y divide-slate-100">
             {mockExams.map((m) => {
               const linkedValid = m.questionIds.filter((id) => validQuestionIds.has(id)).length;
+              const isPendingAuto80 = m.id.startsWith('mock_auto80_') && m.questionIds.length < 80;
               return (
               <div key={m.id} className="py-3.5 flex items-center justify-between gap-4">
                 <div>
-                  <p className="text-sm font-semibold text-[#0B1B3A]">{m.title}</p>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <p className="text-sm font-semibold text-[#0B1B3A]">{m.title}</p>
+                    {isPendingAuto80 ? (
+                      <span className="px-2 py-0.5 rounded bg-amber-100 border border-amber-300 text-[10px] font-bold text-amber-900">
+                        Aguardando +{80 - m.questionIds.length}q (rascunho p/ próximo)
+                      </span>
+                    ) : !m.published ? (
+                      <span className="px-2 py-0.5 rounded bg-slate-100 border border-slate-300 text-[10px] font-semibold text-slate-700">
+                        Rascunho
+                      </span>
+                    ) : null}
+                  </div>
                   <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
                     {linkedValid} questões ativas
                     {linkedValid !== m.questionIds.length ? ` (${m.questionIds.length} vinculadas)` : ''} ·{' '}
-                    {m.durationMinutes} min · {m.isFree ? 'Gratuito' : 'Premium'}
+                    {m.durationMinutes} min ({Math.floor(m.durationMinutes / 60)}h
+                    {m.durationMinutes % 60 > 0 ? `${String(m.durationMinutes % 60).padStart(2, '0')}` : ''}) ·{' '}
+                    {m.isFree ? 'Gratuito' : 'Premium'}
                   </p>
                 </div>
                 <div className="flex items-center gap-2">

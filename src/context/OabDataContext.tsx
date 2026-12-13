@@ -111,6 +111,22 @@ interface OabContextValue {
   deleteQuestion: (id: string) => Promise<void>;
   deleteQuestionsBatch: (ids: string[]) => Promise<number>;
   saveMockExam: (m: Omit<MockExam, 'createdAt' | 'updatedAt'>) => Promise<void>;
+  distributeQuestionsIntoAuto80Mocks: (
+    questionIds: string[],
+    options?: {
+      baseTitle?: string;
+      category?: MockExam['category'];
+      examEdition?: string;
+      year?: number;
+      isFree?: boolean;
+      durationMinutes?: number;
+    },
+  ) => Promise<{
+    completedMocks: number;
+    createdFullMocks: number;
+    pendingRemainder: number;
+    summaryMessage: string;
+  }>;
   deleteMockExam: (id: string) => Promise<void>;
   saveCommentedExam: (e: Omit<CommentedExam, 'createdAt' | 'updatedAt'>) => Promise<void>;
   deleteCommentedExam: (id: string) => Promise<void>;
@@ -255,12 +271,12 @@ export const OabDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
         ? query(collection(db, 'oabCalendar'), limit(20))
         : query(collection(db, 'oabCalendar'), where('editionNumber', '>=', 1), limit(20));
 
-      // Load questions according to access level (high cap so large imported question banks load completely)
+      // Load questions according to access level (high cap so massive imported question banks load completely)
       const qQuery = userIsAdmin
-        ? query(collection(db, 'questions'), limit(5000))
+        ? query(collection(db, 'questions'), limit(15000))
         : userIsPremium
-        ? query(collection(db, 'questions'), where('published', '==', true), limit(5000))
-        : query(collection(db, 'questions'), where('published', '==', true), where('isFree', '==', true), limit(1000));
+        ? query(collection(db, 'questions'), where('published', '==', true), limit(15000))
+        : query(collection(db, 'questions'), where('published', '==', true), where('isFree', '==', true), limit(2500));
 
       // Load mock exams
       const mQuery = userIsAdmin
@@ -1366,7 +1382,7 @@ export const OabDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
       onProgress?: (done: number, total: number) => void,
     ) => {
       if (!isAdmin || items.length === 0) return;
-      const CHUNK_SIZE = 100;
+      const CHUNK_SIZE = 250;
       let done = 0;
       for (let i = 0; i < items.length; i += CHUNK_SIZE) {
         const chunk = items.slice(i, i + CHUNK_SIZE);
@@ -1472,6 +1488,192 @@ export const OabDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
       });
       await writeAuditLog(existing.exists() ? 'UPDATE_MOCK' : 'CREATE_MOCK', 'mockExams', m.id, m.title);
       await loadCatalogs(true, true);
+    },
+    [isAdmin, loadCatalogs, writeAuditLog],
+  );
+
+  const distributeQuestionsIntoAuto80Mocks = useCallback(
+    async (
+      rawQuestionIds: string[],
+      options: {
+        baseTitle?: string;
+        category?: MockExam['category'];
+        examEdition?: string;
+        year?: number;
+        isFree?: boolean;
+        durationMinutes?: number;
+      } = {},
+    ) => {
+      if (!isAdmin || rawQuestionIds.length === 0) {
+        return {
+          completedMocks: 0,
+          createdFullMocks: 0,
+          pendingRemainder: 0,
+          summaryMessage: 'Nenhuma questão nova para distribuir em simulados.',
+        };
+      }
+
+      const TARGET_SIZE = 80;
+      const officialDuration = Math.max(5, Math.min(1440, Number(options.durationMinutes) || 300));
+      const category: MockExam['category'] = options.category || 'official';
+      const examEdition = (options.examEdition || 'Exame OAB').trim().slice(0, 60);
+      const year = Number(options.year) || new Date().getFullYear();
+      const isFree = Boolean(options.isFree);
+      const cleanBaseTitle = (options.baseTitle?.trim() || 'Simulado Oficial OAB')
+        .replace(/\s*\(Em formação:[^)]*\)/gi, '')
+        .replace(/\s*#\d+\b/g, '')
+        .replace(/\s*—\s*80\s*Questões/gi, '')
+        .trim()
+        .slice(0, 115);
+
+      // Fetch fresh mockExams from Firestore so carry-over always reflects latest state
+      const snap = await getDocs(query(collection(db, 'mockExams'), limit(200)));
+      const existingMocks: MockExam[] = snap.docs.map((d) => ({
+        id: d.id,
+        ...(d.data() as Omit<MockExam, 'id'>),
+      }));
+
+      // Track question IDs already assigned to auto-80 simulados to prevent duplicate inclusion
+      const autoMocks = existingMocks.filter((m) => m.id.startsWith('mock_auto80_'));
+      const alreadyAssignedIds = new Set<string>();
+      autoMocks.forEach((m) => m.questionIds.forEach((id) => alreadyAssignedIds.add(id)));
+
+      const queue = Array.from(new Set(rawQuestionIds)).filter((id) => !alreadyAssignedIds.has(id));
+      if (queue.length === 0) {
+        return {
+          completedMocks: 0,
+          createdFullMocks: 0,
+          pendingRemainder: 0,
+          summaryMessage: 'Todas estas questões já estavam vinculadas a simulados automáticos de 80 questões.',
+        };
+      }
+
+      // Compute next sequence number for newly created auto-80 simulados
+      let maxSeq = autoMocks.length;
+      autoMocks.forEach((m) => {
+        const match = /#(\d+)/.exec(m.title);
+        if (match) {
+          const n = Number(match[1]);
+          if (Number.isFinite(n) && n > maxSeq) maxSeq = n;
+        }
+      });
+
+      let completedMocks = 0;
+      let createdFullMocks = 0;
+      let pendingRemainder = 0;
+
+      // 1) First, complete any existing incomplete auto-80 simulado(s) (< 80 questions)
+      const pendingMocks = autoMocks
+        .filter((m) => m.questionIds.length < TARGET_SIZE)
+        .sort((a, b) => a.id.localeCompare(b.id));
+
+      for (const pending of pendingMocks) {
+        if (queue.length === 0) break;
+        const needed = TARGET_SIZE - pending.questionIds.length;
+        const taken = queue.splice(0, needed);
+        const mergedIds = [...pending.questionIds, ...taken];
+        const isNowComplete = mergedIds.length >= TARGET_SIZE;
+
+        const basePendingTitle = pending.title
+          .replace(/\s*\(Em formação:[^)]*\)/gi, '')
+          .replace(/\s*—\s*80\s*Questões/gi, '')
+          .trim();
+
+        const nextTitle = isNowComplete
+          ? `${basePendingTitle} — 80 Questões`.slice(0, 180)
+          : `${basePendingTitle} (Em formação: ${mergedIds.length}/${TARGET_SIZE})`.slice(0, 180);
+
+        const ref = doc(db, 'mockExams', pending.id);
+        await setDoc(ref, {
+          title: nextTitle,
+          category: pending.category,
+          examEdition: (pending.examEdition || examEdition).slice(0, 60),
+          year: pending.year || year,
+          durationMinutes: pending.durationMinutes || officialDuration,
+          questionIds: mergedIds,
+          isFree: pending.isFree,
+          published: isNowComplete,
+          version: Number((pending.version || 1) + 1),
+          createdAt: pending.createdAt || serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+
+        if (isNowComplete) {
+          completedMocks += 1;
+        } else {
+          pendingRemainder = mergedIds.length;
+        }
+      }
+
+      // 2) Create new complete 80-question Simulados from remaining queue
+      const ts = Date.now();
+      let seq = maxSeq;
+      while (queue.length >= TARGET_SIZE) {
+        const chunk80 = queue.splice(0, TARGET_SIZE);
+        seq += 1;
+        const seqLabel = String(seq).padStart(2, '0');
+        const newId = `mock_auto80_${ts}_${seqLabel}`;
+        const ref = doc(db, 'mockExams', newId);
+        await setDoc(ref, {
+          title: `${cleanBaseTitle} #${seqLabel} — 80 Questões`.slice(0, 180),
+          category,
+          examEdition,
+          year,
+          durationMinutes: officialDuration,
+          questionIds: chunk80,
+          isFree,
+          published: true,
+          version: 1,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        createdFullMocks += 1;
+      }
+
+      // 3) Reserve leftover (< 80) questions in a pending draft for the next Simulado
+      if (queue.length > 0) {
+        seq += 1;
+        const seqLabel = String(seq).padStart(2, '0');
+        const newId = `mock_auto80_${ts}_${seqLabel}`;
+        const ref = doc(db, 'mockExams', newId);
+        await setDoc(ref, {
+          title: `${cleanBaseTitle} #${seqLabel} (Em formação: ${queue.length}/${TARGET_SIZE})`.slice(0, 180),
+          category,
+          examEdition,
+          year,
+          durationMinutes: officialDuration,
+          questionIds: queue,
+          isFree,
+          published: false,
+          version: 1,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        pendingRemainder = queue.length;
+      }
+
+      const parts: string[] = [];
+      if (completedMocks > 0) {
+        parts.push(`${completedMocks} simulado(s) pendente(s) completado(s) para 80q e publicado(s)`);
+      }
+      if (createdFullMocks > 0) {
+        parts.push(`${createdFullMocks} novo(s) simulado(s) completo(s) de 80q publicado(s)`);
+      }
+      if (pendingRemainder > 0) {
+        parts.push(
+          `${pendingRemainder} questão(ões) reservada(s) para o próximo simulado (${pendingRemainder}/80 — faltam ${
+            TARGET_SIZE - pendingRemainder
+          }q)`,
+        );
+      }
+
+      const summaryMessage =
+        parts.length > 0 ? parts.join(' + ') : 'Simulados de 80 questões atualizados com sucesso.';
+
+      await writeAuditLog('AUTO_DISTRIBUTE_MOCKS_80', 'mockExams', `auto80_${ts}`, summaryMessage);
+      await loadCatalogs(true, true);
+
+      return { completedMocks, createdFullMocks, pendingRemainder, summaryMessage };
     },
     [isAdmin, loadCatalogs, writeAuditLog],
   );
@@ -1685,6 +1887,7 @@ export const OabDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
         deleteQuestion,
         deleteQuestionsBatch,
         saveMockExam,
+        distributeQuestionsIntoAuto80Mocks,
         deleteMockExam,
         saveCommentedExam,
         deleteCommentedExam,
