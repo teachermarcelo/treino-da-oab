@@ -4,15 +4,21 @@ import {
   collection,
   deleteDoc,
   doc,
+  documentId,
   getDoc,
   getDocs,
   limit,
+  orderBy,
   query,
   serverTimestamp,
   setDoc,
+  startAfter,
   updateDoc,
   where,
   writeBatch,
+  type DocumentData,
+  type QueryConstraint,
+  type QueryDocumentSnapshot,
 } from 'firebase/firestore';
 import {
   ADMIN_EMAIL,
@@ -264,72 +270,148 @@ export const OabDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
     [firebaseUser, isAdmin],
   );
 
-  const loadCatalogs = useCallback(async (userIsAdmin: boolean, userIsPremium: boolean) => {
-    try {
-      // Load calendar (matches firestore.rules: allow list if isAdmin() || resource.data.editionNumber >= 1)
-      const calQuery = userIsAdmin
-        ? query(collection(db, 'oabCalendar'), limit(20))
-        : query(collection(db, 'oabCalendar'), where('editionNumber', '>=', 1), limit(20));
+  const fetchQuestionsPaginated = useCallback(
+    async (baseConstraints: QueryConstraint[], maxPages = 20): Promise<Question[]> => {
+      const PAGE_SIZE = 1000;
+      const collected: Question[] = [];
+      let lastDoc: QueryDocumentSnapshot<DocumentData> | null = null;
 
-      // Load questions according to access level (high cap so massive imported question banks load completely)
-      const qQuery = userIsAdmin
-        ? query(collection(db, 'questions'), limit(15000))
-        : userIsPremium
-        ? query(collection(db, 'questions'), where('published', '==', true), limit(15000))
-        : query(collection(db, 'questions'), where('published', '==', true), where('isFree', '==', true), limit(2500));
-
-      // Load mock exams
-      const mQuery = userIsAdmin
-        ? query(collection(db, 'mockExams'), limit(200))
-        : userIsPremium
-        ? query(collection(db, 'mockExams'), where('published', '==', true), limit(200))
-        : query(collection(db, 'mockExams'), where('published', '==', true), where('isFree', '==', true), limit(200));
-
-      // Load legal updates
-      const uQuery = userIsAdmin
-        ? query(collection(db, 'legalUpdates'), limit(50))
-        : userIsPremium
-        ? query(collection(db, 'legalUpdates'), where('published', '==', true), limit(50))
-        : query(collection(db, 'legalUpdates'), where('published', '==', true), where('isFree', '==', true), limit(50));
-
-      const [calRes, qRes, mRes, uRes] = await Promise.allSettled([
-        getDocs(calQuery),
-        getDocs(qQuery),
-        getDocs(mQuery),
-        getDocs(uQuery),
-      ]);
-
-      if (calRes.status === 'fulfilled') {
-        setDbCalendar(calRes.value.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<OabCalendarEdition, 'id'>) })));
-      }
-      if (qRes.status === 'fulfilled') {
-        setDbQuestions(qRes.value.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Question, 'id'>) })));
-      }
-      if (mRes.status === 'fulfilled') {
-        setDbMockExams(mRes.value.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<MockExam, 'id'>) })));
-      }
-      if (uRes.status === 'fulfilled') {
-        setDbLegalUpdates(uRes.value.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<LegalUpdate, 'id'>) })));
+      for (let page = 0; page < maxPages; page++) {
+        const constraints: QueryConstraint[] = [
+          ...baseConstraints,
+          orderBy(documentId()),
+          ...(lastDoc ? [startAfter(lastDoc)] : []),
+          limit(PAGE_SIZE),
+        ];
+        const snap = await getDocs(query(collection(db, 'questions'), ...constraints));
+        snap.docs.forEach((d) => {
+          collected.push({ id: d.id, ...(d.data() as Omit<Question, 'id'>) });
+        });
+        if (snap.docs.length < PAGE_SIZE) break;
+        lastDoc = snap.docs[snap.docs.length - 1];
       }
 
-      // Commented exams (Premium or Admin only)
-      if (userIsAdmin || userIsPremium) {
-        const eQuery = userIsAdmin
-          ? query(collection(db, 'commentedExams'), limit(50))
-          : query(collection(db, 'commentedExams'), where('published', '==', true), limit(50));
-        const eRes = await Promise.allSettled([getDocs(eQuery)]);
-        if (eRes[0].status === 'fulfilled') {
-          setDbCommentedExams(
-            eRes[0].value.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<CommentedExam, 'id'>) })),
+      return collected;
+    },
+    [],
+  );
+
+  const loadCatalogs = useCallback(
+    async (userIsAdmin: boolean, userIsPremium: boolean) => {
+      try {
+        // Load calendar (matches firestore.rules: allow list if isAdmin() || resource.data.editionNumber >= 1)
+        const calQuery = userIsAdmin
+          ? query(collection(db, 'oabCalendar'), limit(20))
+          : query(collection(db, 'oabCalendar'), where('editionNumber', '>=', 1), limit(20));
+
+        // Load questions safely in paginated chunks of 1000 (Firestore enforces a hard max limit of 10000 per query)
+        const loadAllQuestions = async (): Promise<Question[]> => {
+          const primaryConstraints: QueryConstraint[] = userIsAdmin
+            ? []
+            : userIsPremium
+            ? [where('published', '==', true)]
+            : [where('published', '==', true), where('isFree', '==', true)];
+
+          const maxPages = userIsAdmin || userIsPremium ? 20 : 3;
+
+          try {
+            return await fetchQuestionsPaginated(primaryConstraints, maxPages);
+          } catch (primaryErr) {
+            console.warn('Paginated questions load fallback triggered:', primaryErr);
+            // Fallback 1: plain bounded query without orderBy(documentId())
+            try {
+              const fallbackLimit = userIsAdmin || userIsPremium ? 5000 : 1500;
+              const snap = await getDocs(
+                query(collection(db, 'questions'), ...primaryConstraints, limit(fallbackLimit)),
+              );
+              return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Question, 'id'>) }));
+            } catch (fallbackErr) {
+              // Fallback 2: if admin rule fails (e.g. secondary admin role), still load published questions
+              if (userIsAdmin) {
+                const pubSnap = await getDocs(
+                  query(collection(db, 'questions'), where('published', '==', true), limit(5000)),
+                );
+                return pubSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Question, 'id'>) }));
+              }
+              throw fallbackErr;
+            }
+          }
+        };
+
+        // Load mock exams
+        const mQuery = userIsAdmin
+          ? query(collection(db, 'mockExams'), limit(200))
+          : userIsPremium
+          ? query(collection(db, 'mockExams'), where('published', '==', true), limit(200))
+          : query(collection(db, 'mockExams'), where('published', '==', true), where('isFree', '==', true), limit(200));
+
+        // Load legal updates
+        const uQuery = userIsAdmin
+          ? query(collection(db, 'legalUpdates'), limit(50))
+          : userIsPremium
+          ? query(collection(db, 'legalUpdates'), where('published', '==', true), limit(50))
+          : query(
+              collection(db, 'legalUpdates'),
+              where('published', '==', true),
+              where('isFree', '==', true),
+              limit(50),
+            );
+
+        const [calRes, qRes, mRes, uRes] = await Promise.allSettled([
+          getDocs(calQuery),
+          loadAllQuestions(),
+          getDocs(mQuery),
+          getDocs(uQuery),
+        ]);
+
+        if (calRes.status === 'fulfilled') {
+          setDbCalendar(
+            calRes.value.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<OabCalendarEdition, 'id'>) })),
           );
+        } else {
+          console.error('Calendar load error:', calRes.reason);
         }
-      } else {
-        setDbCommentedExams([]);
+
+        if (qRes.status === 'fulfilled') {
+          setDbQuestions(qRes.value);
+        } else {
+          console.error('Questions load error:', qRes.reason);
+        }
+
+        if (mRes.status === 'fulfilled') {
+          setDbMockExams(mRes.value.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<MockExam, 'id'>) })));
+        } else {
+          console.error('Mock exams load error:', mRes.reason);
+        }
+
+        if (uRes.status === 'fulfilled') {
+          setDbLegalUpdates(uRes.value.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<LegalUpdate, 'id'>) })));
+        } else {
+          console.error('Legal updates load error:', uRes.reason);
+        }
+
+        // Commented exams (Premium or Admin only)
+        if (userIsAdmin || userIsPremium) {
+          const eQuery = userIsAdmin
+            ? query(collection(db, 'commentedExams'), limit(50))
+            : query(collection(db, 'commentedExams'), where('published', '==', true), limit(50));
+          const eRes = await Promise.allSettled([getDocs(eQuery)]);
+          if (eRes[0].status === 'fulfilled') {
+            setDbCommentedExams(
+              eRes[0].value.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<CommentedExam, 'id'>) })),
+            );
+          } else {
+            console.error('Commented exams load error:', eRes[0].reason);
+          }
+        } else {
+          setDbCommentedExams([]);
+        }
+      } catch (err) {
+        console.error('Catalog load warning:', err);
       }
-    } catch (err) {
-      console.error('Catalog load warning:', err);
-    }
-  }, []);
+    },
+    [fetchQuestionsPaginated],
+  );
 
   const loadStudentData = useCallback(async (uid: string, currentProfile?: UserProfile) => {
     try {
