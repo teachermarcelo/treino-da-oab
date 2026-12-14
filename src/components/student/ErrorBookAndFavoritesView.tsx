@@ -7,6 +7,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { useOabData } from '../../context/OabDataContext';
+import { LupaCommentaryCard } from './LupaCommentaryCard';
 
 interface ErrorBookAndFavoritesViewProps {
   mode: 'erros' | 'favoritos';
@@ -114,9 +115,16 @@ export const ErrorBookAndFavoritesView: React.FC<ErrorBookAndFavoritesViewProps>
                     </button>
                   </div>
                   <p className="text-sm text-slate-800 leading-relaxed">{q.statement}</p>
-                  <p className="text-xs text-slate-700 bg-slate-50 rounded-lg p-3">
-                    <strong>Gabarito {q.correctOption}:</strong> {q.explanation} ({q.lawArticle})
-                  </p>
+                  <div className="bg-slate-50 rounded-lg p-3">
+                    <LupaCommentaryCard
+                      explanation={q.explanation}
+                      headerLabel={`${q.discipline} · Método LUPA`}
+                      answerBadge={`Gabarito: ${q.correctOption}`}
+                      compact
+                      fallbackLabel={`Gabarito ${q.correctOption}:`}
+                      fallbackSuffix={q.lawArticle ? `(${q.lawArticle})` : undefined}
+                    />
+                  </div>
                 </div>
               );
             })}
@@ -239,9 +247,13 @@ export const ErrorBookAndFavoritesView: React.FC<ErrorBookAndFavoritesViewProps>
                       ))}
                     </div>
                     {retryChoice && (
-                      <p className="text-xs text-slate-700">
-                        <strong>Gabarito {q.correctOption}:</strong> {q.explanation}
-                      </p>
+                      <LupaCommentaryCard
+                        explanation={q.explanation}
+                        headerLabel={`${q.discipline} · Método LUPA`}
+                        answerBadge={`Gabarito: ${q.correctOption}`}
+                        compact
+                        fallbackLabel={`Gabarito ${q.correctOption}:`}
+                      />
                     )}
                     <button
                       type="button"

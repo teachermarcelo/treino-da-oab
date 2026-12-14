@@ -1070,6 +1070,7 @@ const AdminPanelInner: React.FC<AdminPanelInnerProps> = ({
                 onClose={() => setShowPdfImport(false)}
                 onSuccess={(msg) => showToast('ok', msg)}
                 existingQuestions={questions}
+                existingMockExams={mockExams}
                 saveQuestionsBatch={saveQuestionsBatch}
                 saveMockExam={saveMockExam}
                 distributeQuestionsIntoAuto80Mocks={distributeQuestionsIntoAuto80Mocks}
@@ -1560,6 +1561,7 @@ const AdminPanelInner: React.FC<AdminPanelInnerProps> = ({
               onClose={() => setShowMockPdfImport(false)}
               onSuccess={(msg) => showToast('ok', msg)}
               existingQuestions={questions}
+              existingMockExams={mockExams}
               saveQuestionsBatch={saveQuestionsBatch}
               saveMockExam={saveMockExam}
               distributeQuestionsIntoAuto80Mocks={distributeQuestionsIntoAuto80Mocks}

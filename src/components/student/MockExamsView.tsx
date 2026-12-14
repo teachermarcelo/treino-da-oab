@@ -23,6 +23,7 @@ import {
 import { useOabData } from '../../context/OabDataContext';
 import { OAB_DISCIPLINES } from '../../data/oabSeedData';
 import type { MockExam, Question } from '../../types/oab';
+import { LupaCommentaryCard } from './LupaCommentaryCard';
 
 interface MockExamsViewProps {
   onOpenUpgrade: () => void;
@@ -690,9 +691,16 @@ export const MockExamsView: React.FC<MockExamsViewProps> = ({ onOpenUpgrade }) =
                     </span>
                   </div>
                   <p className="text-xs text-slate-600">{q.statement}</p>
-                  <p className="text-xs text-slate-800 bg-slate-50 rounded-md p-3">
-                    <strong>Comentário:</strong> {q.explanation} ({q.lawArticle})
-                  </p>
+                  <div className="bg-slate-50 rounded-md p-2.5">
+                    <LupaCommentaryCard
+                      explanation={q.explanation}
+                      headerLabel={`Q${idx + 1} · ${q.discipline} · Método LUPA`}
+                      answerBadge={`Gabarito: ${q.correctOption}`}
+                      compact
+                      fallbackLabel="Comentário:"
+                      fallbackSuffix={q.lawArticle ? `(${q.lawArticle})` : undefined}
+                    />
+                  </div>
                 </div>
               );
             })}

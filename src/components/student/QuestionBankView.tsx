@@ -17,6 +17,7 @@ import { OAB_DISCIPLINES } from '../../data/oabSeedData';
 import type { Question } from '../../types/oab';
 import { analyzeQuestionWithLupa } from '../../utils/lupaAnalyzer';
 import { LupaHighlightedText } from './LupaTipsView';
+import { LupaCommentaryCard } from './LupaCommentaryCard';
 
 interface QuestionBankViewProps {
   initialDiscipline?: string;
@@ -541,10 +542,13 @@ export const QuestionBankView: React.FC<QuestionBankViewProps> = ({
                           )}
                         </div>
 
-                        <div className="space-y-2 text-sm text-slate-700 leading-relaxed">
-                          <p>
-                            <strong className="text-[#0B1B3A]">Explicação:</strong> {q.explanation}
-                          </p>
+                        <div className="space-y-2.5 text-sm text-slate-700 leading-relaxed">
+                          <LupaCommentaryCard
+                            explanation={q.explanation}
+                            headerLabel={`${q.discipline} · Método LUPA`}
+                            answerBadge={`Gabarito: ${q.correctOption}`}
+                            fallbackLabel="Explicação:"
+                          />
                           <p>
                             <strong className="text-[#0B1B3A]">Artigo de lei relacionado:</strong> {q.lawArticle} ({q.legalBasis})
                           </p>

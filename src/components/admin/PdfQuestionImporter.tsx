@@ -23,6 +23,13 @@ import {
   parseOabQuestionsFromText,
   splitTextIntoAiChunks,
 } from '../../utils/oabPdfParser';
+import {
+  isLupaMaterialText,
+  parseLupaMaterialFromText,
+  parseStructuredLupaExplanation,
+  type ParsedLupaMaterial,
+} from '../../utils/lupaMaterialParser';
+import { LupaCommentaryCard } from '../student/LupaCommentaryCard';
 
 interface ExtractedQuestion {
   questionNumber: number;
@@ -51,6 +58,7 @@ interface ExtractedQuestion {
 interface PdfQuestionImporterProps {
   mode?: 'questoes' | 'simulado';
   existingQuestions?: Question[];
+  existingMockExams?: MockExam[];
   onClose: () => void;
   onSuccess: (message: string) => void;
   saveQuestionsBatch: (
@@ -93,6 +101,7 @@ function fileToBase64(file: File): Promise<string> {
 export const PdfQuestionImporter: React.FC<PdfQuestionImporterProps> = ({
   mode = 'questoes',
   existingQuestions = [],
+  existingMockExams = [],
   onClose,
   onSuccess,
   saveQuestionsBatch,
@@ -151,6 +160,84 @@ export const PdfQuestionImporter: React.FC<PdfQuestionImporterProps> = ({
   const [summaryText, setSummaryText] = useState('');
   const [gabaritoNotes, setGabaritoNotes] = useState('');
   const [expandedIdx, setExpandedIdx] = useState<number | null>(0);
+  const [detectedLupaMaterial, setDetectedLupaMaterial] = useState<ParsedLupaMaterial | null>(null);
+  const [lupaTargetKey, setLupaTargetKey] = useState<string>('');
+  const [lupaPreviewLimit, setLupaPreviewLimit] = useState(12);
+  const [lupaCreateCommented, setLupaCreateCommented] = useState(true);
+  const [applyingLupa, setApplyingLupa] = useState(false);
+
+  // Build list of existing target groups (Simulados + Exam Editions) for standalone LUPA attachment
+  const lupaTargetOptions = React.useMemo(() => {
+    const qById = new Map(existingQuestions.map((q) => [q.id, q]));
+    const options: Array<{
+      key: string;
+      label: string;
+      type: 'mock' | 'edition';
+      questions: Question[];
+    }> = [];
+
+    existingMockExams.forEach((m) => {
+      const qs = m.questionIds.map((id) => qById.get(id)).filter((q): q is Question => Boolean(q));
+      if (qs.length > 0) {
+        options.push({
+          key: `mock:${m.id}`,
+          label: `Simulado: ${m.title} (${qs.length} questões)`,
+          type: 'mock',
+          questions: qs,
+        });
+      }
+    });
+
+    const byEdition = new Map<string, Question[]>();
+    existingQuestions.forEach((q) => {
+      const ed = (q.examNumber || '').trim();
+      if (!ed) return;
+      const list = byEdition.get(ed) || [];
+      list.push(q);
+      byEdition.set(ed, list);
+    });
+    byEdition.forEach((qs, ed) => {
+      // Sort by Q-number extracted from originReference when available so Q1..Q80 align accurately
+      const sorted = [...qs].sort((a, b) => {
+        const na = Number(a.originReference?.match(/Q0*(\d+)/i)?.[1] || 99999);
+        const nb = Number(b.originReference?.match(/Q0*(\d+)/i)?.[1] || 99999);
+        if (na !== nb) return na - nb;
+        return a.id.localeCompare(b.id);
+      });
+      options.push({
+        key: `edition:${ed}`,
+        label: `Edição no Banco: ${ed} (${sorted.length} questões)`,
+        type: 'edition',
+        questions: sorted,
+      });
+    });
+
+    return options;
+  }, [existingMockExams, existingQuestions]);
+
+  const pickBestLupaTarget = React.useCallback(
+    (lupa: ParsedLupaMaterial): string => {
+      if (lupaTargetOptions.length === 0) return '';
+      const normTitle = lupa.title
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .toLowerCase();
+      // 1. Exact/partial title match (e.g. "Simulado Autoral 02")
+      const titleHit = lupaTargetOptions.find((opt) => {
+        const normOpt = opt.label
+          .normalize('NFD')
+          .replace(/[\u0300-\u036f]/g, '')
+          .toLowerCase();
+        return normTitle.length >= 4 && normOpt.includes(normTitle);
+      });
+      if (titleHit) return titleHit.key;
+      // 2. Same question count (e.g. 80 questions)
+      const countHit = lupaTargetOptions.find((opt) => opt.questions.length === lupa.items.length);
+      if (countHit) return countHit.key;
+      return lupaTargetOptions[0].key;
+    },
+    [lupaTargetOptions],
+  );
 
   const totalSizeMb = selectedFiles.reduce((acc, f) => acc + f.size, 0) / (1024 * 1024);
 
@@ -178,6 +265,30 @@ export const PdfQuestionImporter: React.FC<PdfQuestionImporterProps> = ({
     setSelectedFiles((prev) => prev.filter((_, i) => i !== idx));
   };
 
+  const applyLupaMaterialToExtracted = (lupa: ParsedLupaMaterial) => {
+    if (!lupa.isLupaMaterial || lupa.items.length === 0) return 0;
+    let applied = 0;
+    setExtracted((prev) =>
+      prev.map((q, idx) => {
+        const hit = lupa.byQuestionNumber.get(q.questionNumber) || lupa.byQuestionNumber.get(idx + 1);
+        if (!hit) return q;
+        applied++;
+        return {
+          ...q,
+          discipline: hit.discipline || q.discipline,
+          subject: hit.theme ? hit.theme.slice(0, 140) : q.subject,
+          correctOption: hit.hasDetectedAnswer ? hit.correctOption : q.correctOption,
+          hasDetectedAnswer: hit.hasDetectedAnswer || q.hasDetectedAnswer,
+          explanation: hit.formattedExplanation,
+          lawArticle: hit.lawArticle || q.lawArticle,
+          legalBasis: hit.legalBasis || q.legalBasis,
+          memoryTip: hit.memoryTip || q.memoryTip,
+        };
+      }),
+    );
+    return applied;
+  };
+
   const handleGabaritoFileChange = async (file: File | null) => {
     setGabaritoFile(file);
     if (!file) return;
@@ -185,6 +296,25 @@ export const PdfQuestionImporter: React.FC<PdfQuestionImporterProps> = ({
       setExtractStatus('Lendo PDF do gabarito localmente...');
       const text = await extractTextFromPdfFile(file);
       setGabaritoText(text);
+
+      // Auto-detect Método LUPA PDF!
+      const lupaParsed = parseLupaMaterialFromText(text, file.name);
+      if (lupaParsed.isLupaMaterial) {
+        setDetectedLupaMaterial(lupaParsed);
+        setLupaTargetKey((prev) => prev || pickBestLupaTarget(lupaParsed));
+        if (extracted.length > 0) {
+          const appliedCount = applyLupaMaterialToExtracted(lupaParsed);
+          setInfoMsg(
+            `Método LUPA reconhecido! ${lupaParsed.items.length} comentários coloridos (L · U · P · A) e gabarito aplicados em ${appliedCount} questão(ões).`,
+          );
+        } else {
+          setInfoMsg(
+            `Material no Método LUPA reconhecido (${lupaParsed.title}): ${lupaParsed.items.length} questões comentadas (L · U · P · A) e ${lupaParsed.quickGabarito.size || lupaParsed.items.length} gabaritos prontos para vincular!`,
+          );
+        }
+        return;
+      }
+
       const parsedMap = parseGabaritoText(text);
       if (parsedMap.size > 0) {
         setInfoMsg(`Gabarito lido com sucesso: ${parsedMap.size} respostas identificadas!`);
@@ -202,6 +332,18 @@ export const PdfQuestionImporter: React.FC<PdfQuestionImporterProps> = ({
   };
 
   const applyGabaritoMap = (gMap: Map<number, 'A' | 'B' | 'C' | 'D'>) => {
+    // If pasted gabaritoText itself is Método LUPA, apply rich LUPA commentaries instead of plain letters!
+    if (isLupaMaterialText(gabaritoText)) {
+      const lupaParsed = parseLupaMaterialFromText(gabaritoText);
+      if (lupaParsed.isLupaMaterial) {
+        setDetectedLupaMaterial(lupaParsed);
+        const appliedCount = applyLupaMaterialToExtracted(lupaParsed);
+        setInfoMsg(
+          `Método LUPA aplicado automaticamente em ${appliedCount} questão(ões) com cores L · U · P · A e base legal!`,
+        );
+        return;
+      }
+    }
     if (gMap.size === 0) return;
     let applied = 0;
     setExtracted((prev) =>
@@ -222,6 +364,100 @@ export const PdfQuestionImporter: React.FC<PdfQuestionImporterProps> = ({
     setInfoMsg(`Gabarito aplicado automaticamente em ${applied} questão(ões)!`);
   };
 
+  const handleApplyStandaloneLupa = async () => {
+    if (!detectedLupaMaterial || !detectedLupaMaterial.isLupaMaterial) return;
+    const selectedTarget = lupaTargetOptions.find((o) => o.key === lupaTargetKey);
+    if (!selectedTarget && !lupaCreateCommented) {
+      setErrorMsg('Selecione um Simulado/Edição existente ou marque para registrar em Provas Comentadas.');
+      return;
+    }
+
+    setApplyingLupa(true);
+    setErrorMsg(null);
+    try {
+      const actions: string[] = [];
+
+      if (selectedTarget) {
+        const updatedPayloads: Array<Omit<Question, 'createdAt' | 'updatedAt'>> = [];
+        selectedTarget.questions.forEach((q, idx) => {
+          const qNumFromRef = Number(q.originReference?.match(/Q0*(\d+)/i)?.[1] || 0);
+          const lupaHit =
+            (qNumFromRef > 0 ? detectedLupaMaterial.byQuestionNumber.get(qNumFromRef) : undefined) ||
+            detectedLupaMaterial.byQuestionNumber.get(idx + 1);
+          if (!lupaHit) return;
+
+          updatedPayloads.push({
+            id: q.id,
+            discipline: lupaHit.discipline || q.discipline,
+            subject: (lupaHit.theme || q.subject).slice(0, 140),
+            subsubject: q.subsubject || '',
+            board: q.board || 'FGV',
+            examNumber: q.examNumber || detectedLupaMaterial.examEdition.slice(0, 40),
+            year: q.year || detectedLupaMaterial.year,
+            difficulty: q.difficulty,
+            questionType: q.questionType || 'Caso Concreto',
+            reviewStatus: 'revisada',
+            isFree: q.isFree,
+            isDemo: Boolean(q.isDemo),
+            published: q.published,
+            statement: q.statement,
+            alternatives: q.alternatives,
+            correctOption: lupaHit.hasDetectedAnswer ? lupaHit.correctOption : q.correctOption,
+            explanation: lupaHit.formattedExplanation,
+            wrongAlternativesAnalysis: q.wrongAlternativesAnalysis || '',
+            legalBasis: lupaHit.legalBasis || q.legalBasis,
+            lawArticle: lupaHit.lawArticle || q.lawArticle,
+            jurisprudence: q.jurisprudence || '',
+            memoryTip: lupaHit.memoryTip || q.memoryTip || '',
+            originReference: q.originReference || `${detectedLupaMaterial.title} · Q${lupaHit.questionNumber}`,
+            version: (q.version || 1) + 1,
+          });
+        });
+
+        if (updatedPayloads.length === 0) {
+          throw new Error('Nenhuma questão do destino selecionado correspondeu à numeração do PDF LUPA.');
+        }
+
+        setPublishProgress(`Aplicando comentários Método LUPA em ${updatedPayloads.length} questões...`);
+        await saveQuestionsBatch(updatedPayloads, (done, total) => {
+          setPublishProgress(`Atualizadas ${done} de ${total} questões com Método LUPA...`);
+        });
+        actions.push(`${updatedPayloads.length} questões atualizadas com Gabarito + Método LUPA`);
+      }
+
+      if (lupaCreateCommented) {
+        setPublishProgress('Registrando Gabarito Comentado LUPA em Provas Comentadas...');
+        await saveCommentedExam({
+          id: `exam_lupa_${Date.now()}`,
+          title: `${detectedLupaMaterial.title} — Gabarito Comentado Método LUPA`.slice(0, 180),
+          examEdition: (detectedLupaMaterial.examEdition || examEdition || 'Simulado LUPA').slice(0, 60),
+          year: detectedLupaMaterial.year || year,
+          examType: 'Gabarito Comentado · Método LUPA',
+          applicationDate: `${detectedLupaMaterial.year || year}-01-01`,
+          pdfUrl: 'https://oab.fgv.br',
+          sourceAttribution: 'Treino da OAB — Comentários Originais no Método LUPA',
+          licenseNote: 'Conteúdo estruturado no Método LUPA (L · U · P · A) para fins educacionais.',
+          summary: `${detectedLupaMaterial.items.length} questões comentadas passo a passo no Método LUPA (Localize o comando, Palavras-armadilha, Peneire fato x ruído e Aplique a lei).`,
+          gabaritoNotes: detectedLupaMaterial.items
+            .map((it) => `Q${String(it.questionNumber).padStart(2, '0')}: ${it.correctOption}`)
+            .join(' · ')
+            .slice(0, 3900),
+          published: true,
+          version: 1,
+        });
+        actions.push('1 Prova Comentada LUPA');
+      }
+
+      onSuccess(`Método LUPA aplicado com sucesso: ${actions.join(' + ')}!`);
+      onClose();
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : 'Erro ao aplicar material Método LUPA.');
+    } finally {
+      setApplyingLupa(false);
+      setPublishProgress('');
+    }
+  };
+
   const handleExtractLocal = async () => {
     const targetCap = maxQuestions > 0 ? maxQuestions : Number.POSITIVE_INFINITY;
     const seenSession = new Set<string>();
@@ -234,16 +470,25 @@ export const PdfQuestionImporter: React.FC<PdfQuestionImporterProps> = ({
     let firstExamTitle = '';
     const allSkipped: number[] = [];
 
+    let totalLupaEnriched = 0;
+    let effectiveGabaritoText = gabaritoText;
+    let autoDetectedLupaFromDrop: ParsedLupaMaterial | null = null;
+
     if (inputMode === 'pdf') {
       if (selectedFiles.length === 0) {
-        setErrorMsg('Selecione ao menos um arquivo PDF da prova antes de extrair.');
+        setErrorMsg('Selecione ao menos um arquivo PDF da prova ou material Método LUPA antes de extrair.');
         return;
       }
 
+      // First pass: extract text from all selected PDFs so we can automatically detect if any file is a
+      // Gabarito Comentado Método LUPA (even when dropped together with the Exam PDF in slot 1!)
+      const fileTexts: Array<{ file: File; text: string; isStandaloneLupa: boolean; lupaParsed?: ParsedLupaMaterial }> = [];
+
       for (let fIdx = 0; fIdx < selectedFiles.length; fIdx++) {
-        if (cancelExtractionRef.current || combinedQuestions.length >= targetCap) break;
+        if (cancelExtractionRef.current) break;
         const file = selectedFiles[fIdx];
-        const filePrefix = selectedFiles.length > 1 ? `Arquivo ${fIdx + 1}/${selectedFiles.length} (${file.name.slice(0, 26)}) · ` : '';
+        const filePrefix =
+          selectedFiles.length > 1 ? `Arquivo ${fIdx + 1}/${selectedFiles.length} (${file.name.slice(0, 26)}) · ` : '';
 
         setExtractStatus(`${filePrefix}Lendo páginas do PDF localmente...`);
         const sourceText = await extractTextFromPdfFile(file, (page, total) => {
@@ -259,6 +504,41 @@ export const PdfQuestionImporter: React.FC<PdfQuestionImporterProps> = ({
           continue;
         }
 
+        const lupaCheck = parseLupaMaterialFromText(sourceText, file.name);
+        // Check whether this PDF is purely a LUPA Gabarito (no A/B/C/D options) vs a full Exam PDF
+        const hasAlternatives = /\n[ \t]*[A-D]\s*\)/i.test(sourceText) && /\n[ \t]*B\s*\)/i.test(sourceText);
+        const isStandaloneLupa = lupaCheck.isLupaMaterial && !hasAlternatives;
+
+        if (isStandaloneLupa) {
+          autoDetectedLupaFromDrop = lupaCheck;
+          effectiveGabaritoText = `${effectiveGabaritoText}\n\n${sourceText}`.trim();
+          setGabaritoText(sourceText);
+          setDetectedLupaMaterial(lupaCheck);
+          setLupaTargetKey((prev) => prev || pickBestLupaTarget(lupaCheck));
+        }
+
+        fileTexts.push({ file, text: sourceText, isStandaloneLupa, lupaParsed: lupaCheck.isLupaMaterial ? lupaCheck : undefined });
+      }
+
+      const examFiles = fileTexts.filter((ft) => !ft.isStandaloneLupa);
+
+      // Standalone Método LUPA PDF uploaded by itself! Switch cleanly to LUPA preview & applicator mode
+      if (examFiles.length === 0 && autoDetectedLupaFromDrop) {
+        setExtracted([]);
+        setExamEdition(autoDetectedLupaFromDrop.examEdition || examEdition);
+        setYear(autoDetectedLupaFromDrop.year || year);
+        setInfoMsg(
+          `Material no Método LUPA reconhecido automaticamente (${autoDetectedLupaFromDrop.title}): ${autoDetectedLupaFromDrop.items.length} questões comentadas com L · U · P · A e ${autoDetectedLupaFromDrop.quickGabarito.size || autoDetectedLupaFromDrop.items.length} gabaritos prontos para aplicar!`,
+        );
+        return;
+      }
+
+      for (let fIdx = 0; fIdx < examFiles.length; fIdx++) {
+        if (cancelExtractionRef.current || combinedQuestions.length >= targetCap) break;
+        const { file, text: sourceText } = examFiles[fIdx];
+        const filePrefix =
+          examFiles.length > 1 ? `Prova ${fIdx + 1}/${examFiles.length} (${file.name.slice(0, 26)}) · ` : '';
+
         setExtractStatus(`${filePrefix}Extraindo enunciados, alternativas A–D e gabarito...`);
         const remainingCap = Number.isFinite(targetCap)
           ? Math.max(1, targetCap - combinedQuestions.length)
@@ -267,17 +547,18 @@ export const PdfQuestionImporter: React.FC<PdfQuestionImporterProps> = ({
           examEdition: examEdition.trim(),
           year,
           fileName: file.name,
-          gabaritoText,
+          gabaritoText: effectiveGabaritoText,
           maxQuestions: remainingCap,
         });
 
         if (fIdx === 0) {
-          firstEdition = result.examEdition;
+          firstEdition = autoDetectedLupaFromDrop?.examEdition || result.examEdition;
           firstYear = result.year;
-          firstExamTitle = result.examTitle;
+          firstExamTitle = autoDetectedLupaFromDrop?.title || result.examTitle;
         }
         totalInFileDuplicates += result.duplicateInFileCount;
-        if (selectedFiles.length === 1) {
+        totalLupaEnriched += result.lupaEnrichedCount || 0;
+        if (examFiles.length === 1) {
           allSkipped.push(...result.skippedQuestionNumbers);
         }
 
@@ -296,7 +577,7 @@ export const PdfQuestionImporter: React.FC<PdfQuestionImporterProps> = ({
 
           combinedQuestions.push({
             ...q,
-            questionNumber: selectedFiles.length > 1 ? combinedQuestions.length + 1 : q.questionNumber,
+            questionNumber: examFiles.length > 1 ? combinedQuestions.length + 1 : q.questionNumber,
             isDuplicateInDb: Boolean(matchRef),
             duplicateSourceRef: matchRef,
             selected: !matchRef,
@@ -306,21 +587,38 @@ export const PdfQuestionImporter: React.FC<PdfQuestionImporterProps> = ({
     } else {
       const sourceText = rawText.trim();
       if (sourceText.length < 30) {
-        setErrorMsg('Cole o texto das questões (mínimo 30 caracteres).');
+        setErrorMsg('Cole o texto das questões ou do gabarito Método LUPA (mínimo 30 caracteres).');
         return;
       }
+
+      // Check if pasted text itself is a standalone Método LUPA document
+      const pastedLupa = parseLupaMaterialFromText(sourceText);
+      const hasAlternatives = /\n[ \t]*[A-D]\s*\)/i.test(sourceText) && /\n[ \t]*B\s*\)/i.test(sourceText);
+      if (pastedLupa.isLupaMaterial && !hasAlternatives) {
+        setDetectedLupaMaterial(pastedLupa);
+        setLupaTargetKey((prev) => prev || pickBestLupaTarget(pastedLupa));
+        setExtracted([]);
+        setExamEdition(pastedLupa.examEdition || examEdition);
+        setYear(pastedLupa.year || year);
+        setInfoMsg(
+          `Texto no Método LUPA reconhecido automaticamente: ${pastedLupa.items.length} questões comentadas (L · U · P · A) prontas para aplicar!`,
+        );
+        return;
+      }
+
       setExtractStatus('Separando enunciados, alternativas A–D, disciplinas e gabarito...');
       const result = parseOabQuestionsFromText(sourceText, {
         examEdition: examEdition.trim(),
         year,
         fileName: `${examEdition.trim() || 'prova-oab'}.txt`,
-        gabaritoText,
+        gabaritoText: effectiveGabaritoText,
         maxQuestions,
       });
       firstEdition = result.examEdition;
       firstYear = result.year;
       firstExamTitle = result.examTitle;
       totalInFileDuplicates = result.duplicateInFileCount;
+      totalLupaEnriched += result.lupaEnrichedCount || 0;
       allSkipped.push(...result.skippedQuestionNumbers);
 
       for (const q of result.questions) {
@@ -350,7 +648,9 @@ export const PdfQuestionImporter: React.FC<PdfQuestionImporterProps> = ({
     setExtracted(combinedQuestions);
     setPreviewLimit(50);
     setSummaryText(
-      `${combinedQuestions.length} questões extraídas diretamente${filesLabel} (modo local, sem API) referentes a ${finalEdition}.`,
+      `${combinedQuestions.length} questões extraídas diretamente${filesLabel} (modo local, sem API) referentes a ${finalEdition}${
+        totalLupaEnriched > 0 ? ` · ${totalLupaEnriched} com comentário colorido no Método LUPA` : ''
+      }.`,
     );
     setGabaritoNotes(
       combinedQuestions
@@ -366,10 +666,17 @@ export const PdfQuestionImporter: React.FC<PdfQuestionImporterProps> = ({
         ? Math.min(1440, Math.max(300, Math.round(combinedQuestions.length * 3.75)))
         : Math.max(15, combinedQuestions.length * 4),
     );
-    setCommentedTitle(`${finalEdition} — Prova Comentada`);
+    setCommentedTitle(
+      totalLupaEnriched > 0
+        ? `${finalEdition} — Prova Comentada (Método LUPA)`
+        : `${finalEdition} — Prova Comentada`,
+    );
     setExpandedIdx(0);
 
     const dupNotes: string[] = [];
+    if (totalLupaEnriched > 0) {
+      dupNotes.push(`${totalLupaEnriched} enriquecida(s) com Método LUPA (L·U·P·A)`);
+    }
     if (totalDbDuplicates > 0) {
       dupNotes.push(`${totalDbDuplicates} já existente(s) no banco desmarcada(s) automaticamente`);
     }
@@ -423,6 +730,14 @@ export const PdfQuestionImporter: React.FC<PdfQuestionImporterProps> = ({
         }
 
         if (extractedText.trim().length >= 40) {
+          const lupaCheck = parseLupaMaterialFromText(extractedText, file.name);
+          const hasAlternatives = /\n[ \t]*[A-D]\s*\)/i.test(extractedText) && /\n[ \t]*B\s*\)/i.test(extractedText);
+          if (lupaCheck.isLupaMaterial && !hasAlternatives) {
+            setDetectedLupaMaterial(lupaCheck);
+            setLupaTargetKey((prev) => prev || pickBestLupaTarget(lupaCheck));
+            setGabaritoText(extractedText);
+            continue;
+          }
           const chunks = splitTextIntoAiChunks(extractedText, 16000);
           chunks.forEach((chunk) => {
             workItems.push({ kind: 'text', fileName: file.name, text: chunk });
@@ -440,7 +755,18 @@ export const PdfQuestionImporter: React.FC<PdfQuestionImporterProps> = ({
     } else {
       const trimmed = rawText.trim();
       if (trimmed.length < 30) {
-        setErrorMsg('Cole o texto das questões (mínimo 30 caracteres).');
+        setErrorMsg('Cole o texto das questões ou do gabarito Método LUPA (mínimo 30 caracteres).');
+        return;
+      }
+      const pastedLupa = parseLupaMaterialFromText(trimmed);
+      const hasAlternatives = /\n[ \t]*[A-D]\s*\)/i.test(trimmed) && /\n[ \t]*B\s*\)/i.test(trimmed);
+      if (pastedLupa.isLupaMaterial && !hasAlternatives) {
+        setDetectedLupaMaterial(pastedLupa);
+        setLupaTargetKey((prev) => prev || pickBestLupaTarget(pastedLupa));
+        setExtracted([]);
+        setInfoMsg(
+          `Texto no Método LUPA reconhecido automaticamente: ${pastedLupa.items.length} questões comentadas (L · U · P · A) prontas para aplicar!`,
+        );
         return;
       }
       const chunks = splitTextIntoAiChunks(trimmed, 16000);
@@ -454,6 +780,20 @@ export const PdfQuestionImporter: React.FC<PdfQuestionImporterProps> = ({
     }
 
     if (workItems.length === 0) {
+      if (detectedLupaMaterial?.isLupaMaterial || isLupaMaterialText(gabaritoText)) {
+        const parsed = detectedLupaMaterial?.isLupaMaterial
+          ? detectedLupaMaterial
+          : parseLupaMaterialFromText(gabaritoText);
+        if (parsed.isLupaMaterial) {
+          setDetectedLupaMaterial(parsed);
+          setLupaTargetKey((prev) => prev || pickBestLupaTarget(parsed));
+          setExtracted([]);
+          setInfoMsg(
+            `Material no Método LUPA reconhecido automaticamente (${parsed.title}): ${parsed.items.length} questões comentadas (L · U · P · A) prontas para aplicar!`,
+          );
+          return;
+        }
+      }
       throw new Error('Nenhum conteúdo legível encontrado para enviar à IA.');
     }
 
@@ -909,16 +1249,16 @@ export const PdfQuestionImporter: React.FC<PdfQuestionImporterProps> = ({
             )}
           </div>
 
-          {/* Optional Gabarito PDF / Text */}
+          {/* Optional Gabarito / Método LUPA PDF or Text */}
           <div className="rounded-xl border border-slate-200 bg-white p-4 space-y-2.5 flex flex-col justify-between">
             <div className="flex items-center justify-between gap-2">
               <span className="text-xs font-bold text-[#0B1B3A] flex items-center gap-1.5">
                 <KeyRound className="w-3.5 h-3.5 text-[#D4A017]" />
-                2. Gabarito (Opcional — PDF ou Texto)
+                2. Gabarito ou PDF Método LUPA (Opcional)
               </span>
               <label className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-slate-200 text-[11px] font-semibold text-[#0B1B3A] hover:bg-slate-50 cursor-pointer">
                 <FileCheck2 className="w-3.5 h-3.5 text-emerald-700" />
-                {gabaritoFile ? gabaritoFile.name.slice(0, 18) : 'Enviar PDF do Gabarito'}
+                {gabaritoFile ? gabaritoFile.name.slice(0, 18) : 'Enviar PDF Gabarito / LUPA'}
                 <input
                   type="file"
                   accept="application/pdf,.pdf"
@@ -930,17 +1270,48 @@ export const PdfQuestionImporter: React.FC<PdfQuestionImporterProps> = ({
             <textarea
               rows={3}
               value={gabaritoText}
-              onChange={(e) => setGabaritoText(e.target.value)}
-              placeholder="Cole o gabarito aqui (ex.: 1-A 2-C 3-D 4-B... ou copie a tabela do gabarito FGV). Se o PDF já tiver gabarito no final, ele é lido automaticamente."
+              onChange={(e) => {
+                const val = e.target.value;
+                setGabaritoText(val);
+                if (isLupaMaterialText(val)) {
+                  const parsed = parseLupaMaterialFromText(val);
+                  if (parsed.isLupaMaterial) {
+                    setDetectedLupaMaterial(parsed);
+                    setLupaTargetKey((prev) => prev || pickBestLupaTarget(parsed));
+                  }
+                }
+              }}
+              placeholder="Envie um PDF de Gabarito Comentado no Método LUPA (ex.: Q1 · Ética · L/U/P/A) ou cole o gabarito simples (1-A 2-C 3-D...). Reconhecimento LUPA é automático!"
               className="w-full rounded-lg border border-slate-200 bg-slate-50 p-2 text-xs font-mono focus:outline-none focus:bg-white focus:border-[#0B1B3A]"
             />
+            {detectedLupaMaterial?.isLupaMaterial && (
+              <div className="rounded-lg bg-blue-50 border border-blue-200 px-2.5 py-1.5 text-[11px] text-blue-950 flex items-center justify-between gap-2">
+                <span>
+                  <strong>Método LUPA reconhecido:</strong> {detectedLupaMaterial.items.length} comentários L·U·P·A (
+                  {detectedLupaMaterial.title})
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDetectedLupaMaterial(null);
+                    setGabaritoFile(null);
+                    setGabaritoText('');
+                  }}
+                  className="text-blue-700 hover:text-red-700 font-semibold cursor-pointer shrink-0"
+                >
+                  Limpar
+                </button>
+              </div>
+            )}
             {extracted.length > 0 && gabaritoText.trim().length > 0 && (
               <button
                 type="button"
                 onClick={() => applyGabaritoMap(parseGabaritoText(gabaritoText))}
                 className="self-end px-3 py-1.5 rounded-md bg-emerald-700 text-white text-[11px] font-semibold hover:bg-emerald-800 cursor-pointer"
               >
-                Aplicar Gabarito nas {extracted.length} questões abaixo
+                {detectedLupaMaterial?.isLupaMaterial
+                  ? `Aplicar Método LUPA nas ${extracted.length} questões abaixo`
+                  : `Aplicar Gabarito nas ${extracted.length} questões abaixo`}
               </button>
             )}
           </div>
@@ -1094,6 +1465,118 @@ export const PdfQuestionImporter: React.FC<PdfQuestionImporterProps> = ({
           </button>
         </div>
       </div>
+
+      {/* Standalone Método LUPA Material Preview & 1-Click Applicator */}
+      {detectedLupaMaterial?.isLupaMaterial && extracted.length === 0 && (
+        <div className="border-t border-slate-200 pt-5 space-y-4">
+          <div className="rounded-xl border-2 border-[#2563EB]/30 bg-gradient-to-r from-[#EFF6FF] via-white to-[#ECFDF5] p-4 space-y-3">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <div className="flex items-center gap-2">
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#0B1B3A] text-[#EAB308] text-[10px] font-extrabold tracking-wider uppercase">
+                    Método LUPA Reconhecido
+                  </span>
+                  <span className="text-xs font-bold text-[#0B1B3A]">
+                    {detectedLupaMaterial.title} · {detectedLupaMaterial.items.length} questões comentadas (L · U · P · A)
+                  </span>
+                </div>
+                <p className="text-xs text-slate-600 mt-1">
+                  O sistema identificou automaticamente os 4 blocos coloridos (<strong>L</strong> Comando ·{' '}
+                  <strong>U</strong> Armadilhas · <strong>P</strong> Fato x Ruído · <strong>A</strong> Base Legal) e o
+                  gabarito oficial. Vincule agora a um Simulado já cadastrado ou envie também o PDF dos enunciados no
+                  campo 1 para importar tudo junto!
+                </p>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3 items-end">
+              <div className="md:col-span-2">
+                <label className="block text-xs font-bold text-[#0B1B3A] mb-1">
+                  Aplicar Gabarito + Comentários LUPA em qual Simulado ou Edição já existente?
+                </label>
+                <select
+                  value={lupaTargetKey}
+                  onChange={(e) => setLupaTargetKey(e.target.value)}
+                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-[#0B1B3A]"
+                >
+                  <option value="">— Apenas registrar em Provas Comentadas (sem alterar questões) —</option>
+                  {lupaTargetOptions.map((opt) => (
+                    <option key={opt.key} value={opt.key}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <label className="inline-flex items-center gap-2 text-xs font-semibold text-[#0B1B3A] pb-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={lupaCreateCommented}
+                  onChange={(e) => setLupaCreateCommented(e.target.checked)}
+                />
+                Registrar em Provas Comentadas
+              </label>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+              <span className="text-xs text-slate-600">
+                {publishProgress ||
+                  (lupaTargetKey
+                    ? 'Ao aplicar, todas as questões vinculadas exibirão o card colorido L · U · P · A na correção dos alunos.'
+                    : 'Dica: você também pode adicionar o PDF dos enunciados acima e clicar em "Extrair Questões" para unir tudo.')}
+              </span>
+              <button
+                type="button"
+                disabled={applyingLupa || (!lupaTargetKey && !lupaCreateCommented)}
+                onClick={() => void handleApplyStandaloneLupa()}
+                className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-[#EAB308] hover:bg-[#FACC15] text-[#0B1B3A] text-xs font-bold transition-colors cursor-pointer disabled:opacity-50"
+              >
+                {applyingLupa ? (
+                  <>
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                    Aplicando Método LUPA...
+                  </>
+                ) : (
+                  <>
+                    <CheckCircle2 className="w-4 h-4" />
+                    Aplicar Material Método LUPA ({detectedLupaMaterial.items.length} questões)
+                  </>
+                )}
+              </button>
+            </div>
+          </div>
+
+          {/* 4-Color LUPA Cards Preview */}
+          <div className="space-y-3 max-h-[420px] overflow-y-auto pr-1">
+            {detectedLupaMaterial.items.slice(0, lupaPreviewLimit).map((item) => (
+              <LupaCommentaryCard
+                key={item.questionNumber}
+                lupaBlocks={item.lupa}
+                headerLabel={`Q${String(item.questionNumber).padStart(2, '0')} · ${item.discipline}`}
+                answerBadge={`Gabarito: ${item.correctOption}`}
+                compact
+              />
+            ))}
+            {detectedLupaMaterial.items.length > lupaPreviewLimit && (
+              <div className="flex items-center justify-center gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setLupaPreviewLimit((n) => n + 20)}
+                  className="px-3.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-[#0B1B3A] hover:bg-slate-50 cursor-pointer"
+                >
+                  Ver mais 20 ({lupaPreviewLimit} de {detectedLupaMaterial.items.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setLupaPreviewLimit(detectedLupaMaterial.items.length)}
+                  className="px-3.5 py-1.5 rounded-lg bg-[#0B1B3A] text-white text-xs font-semibold hover:bg-[#132952] cursor-pointer"
+                >
+                  Ver todas ({detectedLupaMaterial.items.length})
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* Step 2: Review & Publish Extracted Questions */}
       {extracted.length > 0 && (
@@ -1256,14 +1739,23 @@ export const PdfQuestionImporter: React.FC<PdfQuestionImporterProps> = ({
                           </div>
                         ))}
                       </div>
-                      <div className="rounded-md bg-[#FEFCE8] border border-amber-200 p-2.5 space-y-1 text-slate-800">
-                        <p>
-                          <strong>Fundamentação:</strong> {q.legalBasis} · <strong>{q.lawArticle}</strong>
-                        </p>
-                        <p>
-                          <strong>Comentário:</strong> {q.explanation}
-                        </p>
-                      </div>
+                      {parseStructuredLupaExplanation(q.explanation) ? (
+                        <LupaCommentaryCard
+                          explanation={q.explanation}
+                          headerLabel={`Q${String(q.questionNumber).padStart(2, '0')} · ${q.discipline} · Método LUPA`}
+                          answerBadge={`Gabarito: ${q.correctOption}`}
+                          compact
+                        />
+                      ) : (
+                        <div className="rounded-md bg-[#FEFCE8] border border-amber-200 p-2.5 space-y-1 text-slate-800">
+                          <p>
+                            <strong>Fundamentação:</strong> {q.legalBasis} · <strong>{q.lawArticle}</strong>
+                          </p>
+                          <p>
+                            <strong>Comentário:</strong> {q.explanation}
+                          </p>
+                        </div>
+                      )}
                     </div>
                   )}
                 </div>

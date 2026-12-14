@@ -18,6 +18,7 @@ import { useOabData } from '../../context/OabDataContext';
 import { OAB_DISCIPLINES } from '../../data/oabSeedData';
 import type { Question, StudyTask } from '../../types/oab';
 import { formatBrDate } from '../../utils/oabCalendarParser';
+import { LupaCommentaryCard } from './LupaCommentaryCard';
 
 interface StudyPlanViewProps {
   onOpenUpgrade: () => void;
@@ -418,11 +419,16 @@ export const StudyPlanView: React.FC<StudyPlanViewProps> = ({ onOpenUpgrade }) =
             </div>
 
             {sessionRevealed[activeQuestion.id] && (
-              <div className="rounded-xl bg-[#FEFCE8] border border-amber-200 p-4 space-y-2 text-xs text-slate-800">
+              <div className="rounded-xl bg-[#FEFCE8] border border-amber-200 p-4 space-y-2.5 text-xs text-slate-800">
                 <p className="font-bold text-[#0B1B3A]">
                   Gabarito: Alternativa {activeQuestion.correctOption} · {activeQuestion.lawArticle}
                 </p>
-                <p className="leading-relaxed">{activeQuestion.explanation}</p>
+                <LupaCommentaryCard
+                  explanation={activeQuestion.explanation}
+                  headerLabel={`${activeQuestion.discipline} · Método LUPA`}
+                  answerBadge={`Gabarito: ${activeQuestion.correctOption}`}
+                  compact
+                />
                 <p className="text-slate-600">
                   <strong>Base legal:</strong> {activeQuestion.legalBasis}
                 </p>

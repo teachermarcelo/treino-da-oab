@@ -17,6 +17,7 @@ import { useOabData } from '../../context/OabDataContext';
 import { SafeRichText } from '../SafeRichText';
 import { matchQuestionsForCommentedExam } from '../../utils/examMatching';
 import type { Question, StudentAnswer } from '../../types/oab';
+import { LupaCommentaryCard } from './LupaCommentaryCard';
 
 type OptionLetter = Question['correctOption'];
 
@@ -398,7 +399,12 @@ export const CommentedExamsView: React.FC<CommentedExamsViewProps> = ({ onOpenUp
                                     </span>
                                   </div>
                                   {q.explanation && (
-                                    <p className="leading-relaxed text-slate-800">{q.explanation}</p>
+                                    <LupaCommentaryCard
+                                      explanation={q.explanation}
+                                      headerLabel={`${q.discipline} · Método LUPA`}
+                                      answerBadge={`Gabarito: ${q.correctOption}`}
+                                      compact
+                                    />
                                   )}
                                   {q.wrongAlternativesAnalysis && (
                                     <p className="leading-relaxed text-slate-600">

@@ -1,4 +1,8 @@
 import { OAB_DISCIPLINES } from '../data/oabSeedData';
+import {
+  parseLupaMaterialFromText,
+  type ParsedLupaItem,
+} from './lupaMaterialParser';
 
 export interface ParsedLocalQuestion {
   questionNumber: number;
@@ -31,6 +35,7 @@ export interface LocalPdfParseResult {
   detectedBlocksCount: number;
   skippedQuestionNumbers: number[];
   duplicateInFileCount: number;
+  lupaEnrichedCount?: number;
   questions: ParsedLocalQuestion[];
   rawTextPreview: string;
 }
@@ -1088,12 +1093,31 @@ export function parseOabQuestionsFromText(
   }
 
   const gabaritoMap = new Map<number, 'A' | 'B' | 'C' | 'D'>();
+  const lupaMap = new Map<number, ParsedLupaItem>();
+
   if (embeddedGabaritoText) {
     parseGabaritoText(embeddedGabaritoText).forEach((v, k) => gabaritoMap.set(k, v));
+    const embeddedLupa = parseLupaMaterialFromText(embeddedGabaritoText, options.fileName);
+    if (embeddedLupa.isLupaMaterial) {
+      embeddedLupa.quickGabarito.forEach((v, k) => gabaritoMap.set(k, v));
+      embeddedLupa.byQuestionNumber.forEach((item, num) => {
+        lupaMap.set(num, item);
+        if (item.hasDetectedAnswer) gabaritoMap.set(num, item.correctOption);
+      });
+    }
   }
   if (options.gabaritoText?.trim()) {
     parseGabaritoText(options.gabaritoText).forEach((v, k) => gabaritoMap.set(k, v));
+    const externalLupa = parseLupaMaterialFromText(options.gabaritoText);
+    if (externalLupa.isLupaMaterial) {
+      externalLupa.quickGabarito.forEach((v, k) => gabaritoMap.set(k, v));
+      externalLupa.byQuestionNumber.forEach((item, num) => {
+        lupaMap.set(num, item);
+        if (item.hasDetectedAnswer) gabaritoMap.set(num, item.correctOption);
+      });
+    }
   }
+  let lupaEnrichedCount = 0;
 
   // Split into question blocks using 3 complementary strategies and pick whichever yields MORE valid questions
   const buildBlocksFromMatches = (
@@ -1199,19 +1223,29 @@ export function parseOabQuestionsFromText(
     const fullText = `${ext.statement} ${ext.alternatives.map((a) => a.text).join(' ')}`;
     // Tie-breaker order uses 1..80 modulo position when full official exam(s) are parsed
     const orderSlot = blk.num >= 1 && blk.num <= 80 ? blk.num : ((blk.num - 1) % 80) + 1;
-    const discipline = classifyDiscipline(fullText, orderSlot, isFullExam);
-    const subject = inferSubject(ext.statement, discipline);
-    const { legalBasis, lawArticle } = extractLegalRefs(
+    const matchedLupa = lupaMap.get(sequentialNumber) || lupaMap.get(blk.num);
+
+    const discipline = matchedLupa?.discipline || classifyDiscipline(fullText, orderSlot, isFullExam);
+    const subject = matchedLupa?.theme ? matchedLupa.theme : inferSubject(ext.statement, discipline);
+    const extractedRefs = extractLegalRefs(
       `${fullText} ${ext.inlineComment || ''}`,
       discipline,
     );
+    const legalBasis = matchedLupa?.legalBasis || extractedRefs.legalBasis;
+    const lawArticle = matchedLupa?.lawArticle || extractedRefs.lawArticle;
 
-    const gabaritoFromKey = gabaritoMap.get(sequentialNumber) || gabaritoMap.get(blk.num);
+    const gabaritoFromKey =
+      (matchedLupa?.hasDetectedAnswer ? matchedLupa.correctOption : undefined) ||
+      gabaritoMap.get(sequentialNumber) ||
+      gabaritoMap.get(blk.num);
     const resolvedCorrect = ext.inlineAnswer || gabaritoFromKey;
     if (resolvedCorrect) detectedAnswersCount++;
+    if (matchedLupa) lupaEnrichedCount++;
 
     const correctOption: 'A' | 'B' | 'C' | 'D' = resolvedCorrect || 'A';
-    const explanation = ext.inlineComment
+    const explanation = matchedLupa
+      ? matchedLupa.formattedExplanation
+      : ext.inlineComment
       ? ext.inlineComment.slice(0, 3900)
       : resolvedCorrect
       ? `Gabarito oficial: Alternativa ${correctOption}. Referência principal: ${legalBasis} (${lawArticle}).`
@@ -1234,7 +1268,7 @@ export function parseOabQuestionsFromText(
       legalBasis,
       lawArticle,
       jurisprudence: '',
-      memoryTip: '',
+      memoryTip: matchedLupa?.memoryTip || '',
       originReference: `${detectedEdition} · Q${sequentialNumber}${options.fileName ? ` (${options.fileName})` : ''}`.slice(
         0,
         190,
@@ -1271,6 +1305,7 @@ export function parseOabQuestionsFromText(
     detectedBlocksCount: Math.max(blocks.length, parsedQuestions.length + skippedQuestionNumbers.length),
     skippedQuestionNumbers,
     duplicateInFileCount,
+    lupaEnrichedCount,
     questions: parsedQuestions,
     rawTextPreview: cleaned.slice(0, 4000),
   };
