@@ -290,6 +290,7 @@ export type AdminTab =
   | 'trafego'
   | 'usuarios'
   | 'questoes'
+  | 'revisao_gabaritos'
   | 'simulados'
   | 'provas'
   | 'conteudo'

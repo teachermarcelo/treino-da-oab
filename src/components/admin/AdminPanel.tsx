@@ -8,11 +8,13 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  ClipboardCheck,
   CreditCard,
   Database,
   Edit3,
   ExternalLink,
   Eye,
+  EyeOff,
   FileCode,
   FileText,
   Globe,
@@ -55,6 +57,7 @@ import { PdfQuestionImporter } from './PdfQuestionImporter';
 import { CalendarTextImporter } from './CalendarTextImporter';
 import { AdminPasswordGate } from './AdminPasswordGate';
 import { TrafficAnalyticsTab } from './TrafficAnalyticsTab';
+import { GabaritoAuditTab } from './GabaritoAuditTab';
 import { formatBrDate } from '../../utils/oabCalendarParser';
 import { normalizeQuestionFingerprint } from '../../utils/oabPdfParser';
 import { matchQuestionsForCommentedExam } from '../../utils/examMatching';
@@ -67,6 +70,7 @@ const ADMIN_TABS: Array<{ id: AdminTab; label: string; icon: React.ComponentType
   { id: 'trafego', label: 'Tráfego & Visitantes', icon: Globe },
   { id: 'usuarios', label: 'Usuários', icon: Users },
   { id: 'questoes', label: 'Questões', icon: BookOpen },
+  { id: 'revisao_gabaritos', label: 'Revisão de Gabaritos', icon: ClipboardCheck },
   { id: 'simulados', label: 'Simulados', icon: Activity },
   { id: 'provas', label: 'Provas Comentadas', icon: FileText },
   { id: 'conteudo', label: 'Notícias & Conteúdo', icon: Newspaper },
@@ -243,6 +247,7 @@ const AdminPanelInner: React.FC<AdminPanelInnerProps> = ({
   const [showBulkImport, setShowBulkImport] = useState(false);
   const [bulkJson, setBulkJson] = useState('');
   const [qSearch, setQSearch] = useState('');
+  const [qPubFilter, setQPubFilter] = useState<'all' | 'published' | 'unpublished'>('all');
   const [showOnlyDuplicates, setShowOnlyDuplicates] = useState(false);
   const [confirmCleanDuplicates, setConfirmCleanDuplicates] = useState(false);
   const [qVisibleCount, setQVisibleCount] = useState(50);
@@ -383,6 +388,8 @@ const AdminPanelInner: React.FC<AdminPanelInnerProps> = ({
   const filteredQuestions = useMemo(() => {
     const term = qSearch.trim().toLowerCase();
     return questions.filter((q) => {
+      if (qPubFilter === 'published' && !q.published) return false;
+      if (qPubFilter === 'unpublished' && q.published) return false;
       if (showOnlyDuplicates && !duplicateAnalysis.allDuplicateIds.has(q.id)) {
         return false;
       }
@@ -394,7 +401,7 @@ const AdminPanelInner: React.FC<AdminPanelInnerProps> = ({
         (q.examNumber || '').toLowerCase().includes(term)
       );
     });
-  }, [duplicateAnalysis.allDuplicateIds, qSearch, questions, showOnlyDuplicates]);
+  }, [duplicateAnalysis.allDuplicateIds, qPubFilter, qSearch, questions, showOnlyDuplicates]);
 
   const filteredSubs = useMemo(() => {
     if (subFilter === 'all') return allSubscriptions;
@@ -1051,6 +1058,14 @@ const AdminPanelInner: React.FC<AdminPanelInnerProps> = ({
                 </button>
                 <button
                   type="button"
+                  onClick={() => setActiveTab('revisao_gabaritos')}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-emerald-300 bg-emerald-50 text-xs font-semibold text-emerald-900 hover:bg-emerald-100 cursor-pointer"
+                >
+                  <ClipboardCheck className="w-3.5 h-3.5" />
+                  Revisar Gabaritos
+                </button>
+                <button
+                  type="button"
                   onClick={() => {
                     setQForm(EMPTY_QUESTION);
                     setShowQForm((v) => !v);
@@ -1362,18 +1377,32 @@ const AdminPanelInner: React.FC<AdminPanelInnerProps> = ({
             )}
 
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div className="relative flex-1 max-w-sm">
-                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                <input
-                  type="text"
-                  value={qSearch}
+              <div className="flex flex-wrap items-center gap-2 flex-1">
+                <div className="relative flex-1 min-w-[220px] max-w-sm">
+                  <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={qSearch}
+                    onChange={(e) => {
+                      setQSearch(e.target.value);
+                      setQVisibleCount(50);
+                    }}
+                    placeholder="Filtrar por disciplina, assunto, exame ou enunciado..."
+                    className="w-full pl-9 pr-3 py-2 text-sm rounded-lg border border-slate-200"
+                  />
+                </div>
+                <select
+                  value={qPubFilter}
                   onChange={(e) => {
-                    setQSearch(e.target.value);
+                    setQPubFilter(e.target.value as 'all' | 'published' | 'unpublished');
                     setQVisibleCount(50);
                   }}
-                  placeholder="Filtrar por disciplina, assunto, exame ou enunciado..."
-                  className="w-full pl-9 pr-3 py-2 text-sm rounded-lg border border-slate-200"
-                />
+                  className="px-3 py-2 text-xs font-semibold rounded-lg border border-slate-200 bg-white text-slate-700"
+                >
+                  <option value="all">Todas ({questions.length})</option>
+                  <option value="published">Publicadas ({publishedQuestionsCount})</option>
+                  <option value="unpublished">Não publicadas / Ocultas ({questions.length - publishedQuestionsCount})</option>
+                </select>
               </div>
               <p className="text-xs font-mono text-slate-600 tabular-nums">
                 Exibindo <strong className="text-[#0B1B3A]">{Math.min(qVisibleCount, filteredQuestions.length)}</strong>{' '}
@@ -1390,7 +1419,11 @@ const AdminPanelInner: React.FC<AdminPanelInnerProps> = ({
                   <div
                     key={q.id}
                     className={`py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
-                      isExtraCopy ? 'bg-amber-50/40 -mx-2 px-2 rounded-lg' : ''
+                      !q.published
+                        ? 'bg-slate-50/90 -mx-2 px-2 rounded-lg'
+                        : isExtraCopy
+                        ? 'bg-amber-50/40 -mx-2 px-2 rounded-lg'
+                        : ''
                     }`}
                   >
                     <div className="min-w-0">
@@ -1407,9 +1440,17 @@ const AdminPanelInner: React.FC<AdminPanelInnerProps> = ({
                           </>
                         )}
                         <span>·</span>
+                        <span className="font-mono font-bold text-[#0B1B3A]">Gab: {q.correctOption}</span>
+                        <span>·</span>
                         <span className={q.isFree ? 'text-emerald-700 font-medium' : 'text-[#B45309] font-medium'}>
                           {q.isFree ? 'Gratuita' : 'Premium'}
                         </span>
+                        {!q.published && (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-800 text-white text-[10px] font-bold uppercase">
+                            <EyeOff className="w-3 h-3" />
+                            Não publicada (Oculta)
+                          </span>
+                        )}
                         {dupCount > 1 && (
                           <span
                             className={`inline-flex items-center gap-1 px-2 py-0.5 rounded font-semibold ${
@@ -1426,6 +1467,61 @@ const AdminPanelInner: React.FC<AdminPanelInnerProps> = ({
                       <p className="text-sm text-slate-700 truncate mt-1">{q.statement}</p>
                     </div>
                     <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={async () => {
+                          setBusy(true);
+                          try {
+                            const nextPublished = !q.published;
+                            await saveQuestion({
+                              id: q.id,
+                              discipline: q.discipline,
+                              subject: q.subject,
+                              subsubject: q.subsubject ?? '',
+                              board: q.board ?? 'FGV',
+                              examNumber: q.examNumber ?? '',
+                              year: q.year,
+                              difficulty: q.difficulty,
+                              questionType: q.questionType ?? 'Caso Concreto',
+                              reviewStatus: q.reviewStatus ?? 'revisada',
+                              isFree: q.isFree,
+                              isDemo: Boolean(q.isDemo),
+                              published: nextPublished,
+                              statement: q.statement,
+                              alternatives: q.alternatives,
+                              correctOption: q.correctOption,
+                              explanation: q.explanation,
+                              wrongAlternativesAnalysis: q.wrongAlternativesAnalysis ?? '',
+                              legalBasis: q.legalBasis,
+                              lawArticle: q.lawArticle,
+                              jurisprudence: q.jurisprudence ?? '',
+                              memoryTip: q.memoryTip ?? '',
+                              originReference: q.originReference ?? '',
+                              version: Number((q.version || 1) + 1),
+                            });
+                            showToast(
+                              'ok',
+                              nextPublished
+                                ? 'Questão publicada novamente para os alunos.'
+                                : 'Questão despublicada (oculta dos alunos no Banco e Simulados).',
+                            );
+                          } catch {
+                            showToast('err', 'Não foi possível alterar a publicação desta questão.');
+                          } finally {
+                            setBusy(false);
+                          }
+                        }}
+                        className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md border text-xs font-medium cursor-pointer disabled:opacity-50 ${
+                          q.published
+                            ? 'border-slate-200 text-slate-700 hover:bg-slate-50'
+                            : 'border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
+                        }`}
+                        title={q.published ? 'Despublicar (ocultar dos alunos)' : 'Publicar para os alunos'}
+                      >
+                        {q.published ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                        {q.published ? 'Ocultar' : 'Publicar'}
+                      </button>
                       <button
                         type="button"
                         onClick={() => {
@@ -1447,7 +1543,7 @@ const AdminPanelInner: React.FC<AdminPanelInnerProps> = ({
                             await deleteQuestion(q.id);
                             setConfirmDeleteId(null);
                             setBusy(false);
-                            showToast('ok', 'Questão removida do banco.');
+                            showToast('ok', 'Questão removida do banco e dos simulados vinculados.');
                           }}
                           className="px-2.5 py-1.5 rounded-md bg-red-600 text-white text-xs font-semibold cursor-pointer"
                         >
@@ -1489,6 +1585,19 @@ const AdminPanelInner: React.FC<AdminPanelInnerProps> = ({
             )}
           </div>
         </div>
+      )}
+
+      {/* TAB 3B: REVISÃO DE GABARITOS & SINCRONIZAÇÃO */}
+      {activeTab === 'revisao_gabaritos' && (
+        <GabaritoAuditTab
+          questions={questions}
+          mockExams={mockExams}
+          saveQuestion={saveQuestion}
+          saveQuestionsBatch={saveQuestionsBatch}
+          deleteQuestion={deleteQuestion}
+          deleteQuestionsBatch={deleteQuestionsBatch}
+          showToast={showToast}
+        />
       )}
 
       {/* TAB 4: SIMULADOS */}

@@ -1464,6 +1464,8 @@ export const OabDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
       onProgress?: (done: number, total: number) => void,
     ) => {
       if (!isAdmin || items.length === 0) return;
+      // Map existing Firestore questions so updates preserve immutable createdAt (required by firestore.rules)
+      const existingMap = new Map(dbQuestions.map((dq) => [dq.id, dq]));
       const CHUNK_SIZE = 250;
       let done = 0;
       for (let i = 0; i < items.length; i += CHUNK_SIZE) {
@@ -1471,7 +1473,8 @@ export const OabDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
         const batch = writeBatch(db);
         for (const q of chunk) {
           const ref = doc(db, 'questions', q.id);
-          batch.set(ref, {
+          const existing = existingMap.get(q.id);
+          const basePayload = {
             discipline: q.discipline.slice(0, 80),
             subject: q.subject.slice(0, 140),
             subsubject: (q.subsubject || '').slice(0, 140),
@@ -1494,34 +1497,78 @@ export const OabDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
             jurisprudence: (q.jurisprudence || '').slice(0, 1000),
             memoryTip: (q.memoryTip || '').slice(0, 800),
             originReference: (q.originReference || '').slice(0, 200),
-            version: 1,
-            createdAt: serverTimestamp(),
+            version: existing ? Number((existing.version || 1) + 1) : 1,
             updatedAt: serverTimestamp(),
-          });
+          };
+          if (existing) {
+            batch.update(ref, basePayload);
+          } else {
+            batch.set(ref, {
+              ...basePayload,
+              createdAt: serverTimestamp(),
+            });
+          }
         }
         await batch.commit();
         done += chunk.length;
         onProgress?.(done, items.length);
       }
       await writeAuditLog(
-        'BATCH_IMPORT_QUESTIONS',
+        'BATCH_SYNC_QUESTIONS',
         'questions',
         `batch_${Date.now()}`,
-        `Importação em lote de ${items.length} questões (${items[0]?.examNumber || 'PDF OAB'}).`,
+        `Sincronização em lote de ${items.length} questões (${items[0]?.examNumber || 'Banco OAB'}).`,
       );
       await loadCatalogs(true, true);
     },
-    [isAdmin, loadCatalogs, writeAuditLog],
+    [dbQuestions, isAdmin, loadCatalogs, writeAuditLog],
+  );
+
+  const pruneDeletedIdsFromMockExams = useCallback(
+    async (removedIds: Set<string>) => {
+      if (removedIds.size === 0) return;
+      const affectedMocks = dbMockExams.filter((m) => m.questionIds.some((qid) => removedIds.has(qid)));
+      if (affectedMocks.length === 0) return;
+
+      for (const m of affectedMocks) {
+        const remainingIds = m.questionIds.filter((qid) => !removedIds.has(qid));
+        try {
+          if (remainingIds.length >= 1) {
+            await updateDoc(doc(db, 'mockExams', m.id), {
+              questionIds: remainingIds,
+              version: Number((m.version || 1) + 1),
+              updatedAt: serverTimestamp(),
+            });
+          } else {
+            // Firestore rules require questionIds.size() >= 1 on update; delete empty mock exam cleanly
+            await deleteDoc(doc(db, 'mockExams', m.id));
+          }
+        } catch (err) {
+          console.error('Mock exam prune warning:', m.id, err);
+        }
+      }
+
+      setDbMockExams((prev) =>
+        prev
+          .map((m) => {
+            if (!m.questionIds.some((qid) => removedIds.has(qid))) return m;
+            return { ...m, questionIds: m.questionIds.filter((qid) => !removedIds.has(qid)) };
+          })
+          .filter((m) => m.questionIds.length > 0),
+      );
+    },
+    [dbMockExams],
   );
 
   const deleteQuestion = useCallback(
     async (id: string) => {
       if (!isAdmin) return;
       await deleteDoc(doc(db, 'questions', id));
-      await writeAuditLog('DELETE_QUESTION', 'questions', id, 'Questão removida do banco.');
+      await pruneDeletedIdsFromMockExams(new Set([id]));
+      await writeAuditLog('DELETE_QUESTION', 'questions', id, 'Questão removida do banco e simulados.');
       setDbQuestions((prev) => prev.filter((q) => q.id !== id));
     },
-    [isAdmin, writeAuditLog],
+    [isAdmin, pruneDeletedIdsFromMockExams, writeAuditLog],
   );
 
   const deleteQuestionsBatch = useCallback(
@@ -1537,17 +1584,18 @@ export const OabDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
         }
         await batch.commit();
       }
+      const removedSet = new Set(uniqueIds);
+      await pruneDeletedIdsFromMockExams(removedSet);
       await writeAuditLog(
-        'DELETE_DUPLICATE_QUESTIONS',
+        'DELETE_QUESTIONS_BATCH',
         'questions',
         uniqueIds[0] || 'batch',
-        `Removidas ${uniqueIds.length} questão(ões) repetidas em lote.`,
+        `Removidas ${uniqueIds.length} questão(ões) do banco e simulados em lote.`,
       );
-      const removedSet = new Set(uniqueIds);
       setDbQuestions((prev) => prev.filter((q) => !removedSet.has(q.id)));
       return uniqueIds.length;
     },
-    [isAdmin, writeAuditLog],
+    [isAdmin, pruneDeletedIdsFromMockExams, writeAuditLog],
   );
 
   const saveMockExam = useCallback(

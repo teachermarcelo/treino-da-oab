@@ -965,5 +965,147 @@ ${cleanGabarito ? `\n--- GABARITO DE REFERÊNCIA ---\n${cleanGabarito}\n` : ''}$
     }
   });
 
+  // ADMIN ONLY: Batch-audit OAB questions with Gemini to flag wrong gabaritos or outdated law
+  app.post('/api/admin/audit-questions', requireAuth, async (req: AuthRequest, res: Response) => {
+    if (req.user?.email !== ADMIN_EMAIL || req.user?.email_verified !== true) {
+      res.status(403).json({ error: 'Apenas o administrador pode auditar gabaritos via IA.' });
+      return;
+    }
+
+    const ai = getGeminiClient();
+    if (!ai) {
+      res.status(503).json({
+        error:
+          'Auditoria IA interna indisponível (GEMINI_API_KEY não configurada). Use o botão "Pacote IA Muse" para auditar em lotes com a IA Muse / Claude / ChatGPT.',
+      });
+      return;
+    }
+
+    const rawQuestions = Array.isArray((req.body as { questions?: unknown })?.questions)
+      ? ((req.body as { questions: unknown[] }).questions as Array<{
+          id?: unknown;
+          discipline?: unknown;
+          correctOption?: unknown;
+          statement?: unknown;
+          alternatives?: Array<{ letter?: unknown; text?: unknown }>;
+          lawArticle?: unknown;
+        }>)
+      : [];
+
+    if (rawQuestions.length === 0) {
+      res.status(400).json({ error: 'Envie pelo menos 1 questão para auditoria.' });
+      return;
+    }
+
+    const batch = rawQuestions.slice(0, 15).map((q) => {
+      const alts = Array.isArray(q.alternatives) ? q.alternatives : [];
+      return {
+        id: String(q.id || '').trim().slice(0, 120),
+        disciplina: String(q.discipline || '').trim().slice(0, 80),
+        gabaritoAtual: String(q.correctOption || 'A').trim().toUpperCase().slice(0, 1),
+        enunciado: String(q.statement || '').trim().slice(0, 2400),
+        A: String(alts.find((a) => String(a?.letter || '').toUpperCase() === 'A')?.text || '').slice(0, 800),
+        B: String(alts.find((a) => String(a?.letter || '').toUpperCase() === 'B')?.text || '').slice(0, 800),
+        C: String(alts.find((a) => String(a?.letter || '').toUpperCase() === 'C')?.text || '').slice(0, 800),
+        D: String(alts.find((a) => String(a?.letter || '').toUpperCase() === 'D')?.text || '').slice(0, 800),
+        artigoAtual: String(q.lawArticle || '').trim().slice(0, 200),
+      };
+    });
+
+    const validIds = new Set(batch.map((b) => b.id).filter(Boolean));
+    const currentById = new Map(batch.map((b) => [b.id, b]));
+
+    const prompt = `Você é um Professor Especialista Sênior em Exame da OAB (FGV) e Auditor Jurídico de Gabaritos.
+Analise CADA questão abaixo com extremo rigor segundo a legislação brasileira vigente (CF/88, EAOAB, Código de Ética, CC, CPC, CP, CPP, CLT, CTN, CDC, ECA, Lei 14.133/2021 e Súmulas STF/STJ/TST).
+
+Regras obrigatórias:
+1. Resolva a questão de forma independente e compare com "gabaritoAtual".
+2. Inclua no array "corrections" APENAS as questões em que:
+   - O "gabaritoAtual" esteja ERRADO (neste caso informe o "correctOption" verdadeiro); OU
+   - A questão esteja claramente defeituosa/anulada/cortada/desatualizada (neste caso defina "shouldUnpublish": true).
+3. Se uma questão estiver correta, NÃO a inclua em "corrections".
+4. Preserve exatamente o campo "id" recebido.
+
+QUESTÕES PARA AUDITORIA:
+${JSON.stringify(batch)}`;
+
+    try {
+      const response = await ai.models.generateContent({
+        model: 'gemini-4-hydrogen',
+        contents: prompt,
+        config: {
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              corrections: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    id: { type: Type.STRING },
+                    correctOption: { type: Type.STRING, description: 'A, B, C ou D' },
+                    motivo: { type: Type.STRING },
+                    lawArticle: { type: Type.STRING },
+                    legalBasis: { type: Type.STRING },
+                    explanation: { type: Type.STRING },
+                    shouldUnpublish: { type: Type.BOOLEAN },
+                  },
+                  required: ['id', 'correctOption', 'motivo'],
+                },
+              },
+            },
+            required: ['corrections'],
+          },
+        },
+      });
+
+      const text = response.text?.trim() || '{"corrections":[]}';
+      const parsed = JSON.parse(text) as {
+        corrections?: Array<{
+          id?: string;
+          correctOption?: string;
+          motivo?: string;
+          lawArticle?: string;
+          legalBasis?: string;
+          explanation?: string;
+          shouldUnpublish?: boolean;
+        }>;
+      };
+
+      const sanitized = (Array.isArray(parsed.corrections) ? parsed.corrections : [])
+        .map((c) => {
+          const id = String(c.id || '').trim();
+          if (!validIds.has(id)) return null;
+          const opt = String(c.correctOption || '').trim().toUpperCase();
+          if (!['A', 'B', 'C', 'D'].includes(opt)) return null;
+          const orig = currentById.get(id);
+          const shouldUnpublish = Boolean(c.shouldUnpublish);
+          if (orig && opt === orig.gabaritoAtual && !shouldUnpublish) return null;
+          return {
+            id,
+            correctOption: opt as 'A' | 'B' | 'C' | 'D',
+            motivo: String(c.motivo || 'Divergência identificada pela auditoria IA').trim().slice(0, 500),
+            lawArticle: String(c.lawArticle || '').trim().slice(0, 280),
+            legalBasis: String(c.legalBasis || '').trim().slice(0, 600),
+            explanation: String(c.explanation || '').trim().slice(0, 3500),
+            published: shouldUnpublish ? false : true,
+          };
+        })
+        .filter((x): x is NonNullable<typeof x> => x !== null);
+
+      res.json({
+        checked: batch.length,
+        corrections: sanitized,
+      });
+    } catch (err: unknown) {
+      console.error('Admin audit-questions Gemini error:', err);
+      res.status(502).json({
+        error: 'Não foi possível auditar este lote com IA agora. Tente novamente ou use o Pacote IA Muse.',
+      });
+    }
+  });
+
   return app;
 }
